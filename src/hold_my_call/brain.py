@@ -47,7 +47,7 @@ class ClaudeBrain:
                 fallbacks="default",
             )
         except anthropic.APIStatusError as error:
-            raise BrainError(f"Claude returned HTTP {error.status_code}") from error
+            raise BrainError(f"Claude API error: {error.message}") from error
         except anthropic.APIConnectionError as error:
             raise BrainError("Could not reach Claude") from error
         if response.stop_reason not in ("end_turn", "tool_use"):

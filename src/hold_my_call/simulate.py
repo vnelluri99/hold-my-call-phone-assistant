@@ -57,7 +57,7 @@ def run(scenario: Scenario, brain: Brain) -> Result:
 
 
 def score(scenario: Scenario, agent: GymAgent, account: Account, turns: int) -> list[str]:
-    problems = []
+    problems = [agent.error] if agent.error else []
     if agent.outcome != scenario.expected:
         problems.append(f"expected {scenario.expected}, got {agent.outcome}")
     if (agent.outcome == "cancelled") != (account.status == "cancelled"):

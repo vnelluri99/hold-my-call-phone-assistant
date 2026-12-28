@@ -140,6 +140,7 @@ class GymAgent:
         self.events: list[Event] = []
         self.outcome: Outcome | None = None
         self.note = ""
+        self.error = ""
         self.confirmation_number = ""
         self.end_date = ""
         self._system = system_prompt(request)
@@ -176,7 +177,8 @@ class GymAgent:
             else:
                 raise BrainError("Too many steps without speaking")
         except BrainError as error:
-            self._check(False, str(error))
+            self.error = str(error)
+            self._check(False, self.error)
             return self._bail_out()
 
         turn.speech = self._screened(" ".join(words))

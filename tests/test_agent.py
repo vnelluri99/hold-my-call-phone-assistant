@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import anthropic
+import httpx2
 import pytest
 
 from hold_my_call.agent import GymAgent, Request
@@ -77,3 +79,14 @@ def test_claude_tool_calls_run_only_on_a_clean_stop():
     for stop in ["refusal", "max_tokens", "schema_enforcement_failed"]:
         with pytest.raises(BrainError):
             ClaudeBrain(client=fake_client(stop)).reply("", [], [])
+
+
+def test_api_errors_keep_the_explanation():
+    def refuse(**kwargs):
+        request = httpx2.Request("POST", "https://example.test")
+        response = httpx2.Response(400, request=request)
+        raise anthropic.BadRequestError("data retention required", response=response, body=None)
+
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=refuse)))
+    with pytest.raises(BrainError, match="data retention required"):
+        ClaudeBrain(client=client).reply("", [], [])
