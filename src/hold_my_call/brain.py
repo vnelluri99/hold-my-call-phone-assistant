@@ -1,0 +1,76 @@
+"""Where the agent's next words come from. Claude in real use, recorded replies in tests."""
+
+from typing import Any, Protocol
+
+import anthropic
+from pydantic import BaseModel
+
+
+class ToolCall(BaseModel):
+    id: str
+    name: str
+    input: dict[str, Any]
+
+
+class Reply(BaseModel):
+    text: str = ""
+    tool_calls: list[ToolCall] = []
+    # The content to replay in the next request, unchanged.
+    content: Any = None
+
+
+class BrainError(Exception):
+    """The model gave nothing safe to act on."""
+
+
+class Brain(Protocol):
+    def reply(self, system: str, tools: list[dict], messages: list[dict]) -> Reply: ...
+
+
+class ClaudeBrain:
+    def __init__(self, model: str = "claude-opus-5-6", effort: str = "low", client=None):
+        self.model = model
+        self.effort = effort
+        self.client = client or anthropic.Anthropic()
+
+    def reply(self, system: str, tools: list[dict], messages: list[dict]) -> Reply:
+        try:
+            response = self.client.beta.messages.create(
+                model=self.model,
+                max_tokens=4000,
+                system=system,
+                tools=tools,
+                messages=messages,
+                output_config={"effort": self.effort},
+                cache_control={"type": "ephemeral"},
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+            )
+        except anthropic.APIStatusError as error:
+            raise BrainError(f"Claude returned HTTP {error.status_code}") from error
+        except anthropic.APIConnectionError as error:
+            raise BrainError("Could not reach Claude") from error
+        if response.stop_reason not in ("end_turn", "tool_use"):
+            raise BrainError(f"Claude stopped early: {response.stop_reason}")
+        calls = [
+            ToolCall(id=b.id, name=b.name, input=b.input)
+            for b in response.content
+            if b.type == "tool_use" and response.stop_reason == "tool_use"
+        ]
+        text = " ".join(b.text.strip() for b in response.content if b.type == "text")
+        return Reply(text=text.strip(), tool_calls=calls, content=response.content)
+
+
+class RecordedBrain:
+    """Plays back a fixed list of replies, so tests need no key and no network."""
+
+    def __init__(self, replies: list[Reply]):
+        self._replies = iter(replies)
+        self.seen: list[list[dict]] = []
+
+    def reply(self, system: str, tools: list[dict], messages: list[dict]) -> Reply:
+        self.seen.append(list(messages))
+        try:
+            return next(self._replies)
+        except StopIteration:
+            raise BrainError("The recording ran out of replies") from None

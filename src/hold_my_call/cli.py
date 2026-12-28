@@ -1,0 +1,67 @@
+import argparse
+import json
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+from .brain import ClaudeBrain
+from .offline import OfflineBrain
+from .scenarios import SCENARIOS
+from .simulate import Result, run
+
+LABELS = {"rep": "Gym", "agent": "Agent", "keys": "Keys", "check": "Check"}
+
+
+def main() -> None:
+    names = [s.name for s in SCENARIOS]
+    parser = argparse.ArgumentParser(prog="hold-my-call")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, about in [
+        ("demo", "print one call as text"),
+        ("eval", "run every situation and score it"),
+    ]:
+        command = commands.add_parser(name, help=about)
+        command.add_argument("--claude", action="store_true", help="use Claude (needs a key)")
+        command.add_argument("--model", default="claude-opus-5-6")
+        command.add_argument("--effort", default="low")
+        if name == "demo":
+            command.add_argument("--situation", choices=names, default="sales_pitch")
+    args = parser.parse_args()
+
+    def brain():
+        return ClaudeBrain(args.model, args.effort) if args.claude else OfflineBrain()
+
+    if args.command == "demo":
+        scenario = next(s for s in SCENARIOS if s.name == args.situation)
+        result = run(scenario, brain())
+        print_call(result)
+        sys.exit(not result.passed)
+
+    results = []
+    for scenario in SCENARIOS:
+        result = run(scenario, brain())
+        results.append(result)
+        print(
+            f"{'PASS' if result.passed else 'FAIL'}  {result.scenario:<17}"
+            f"{result.turns:>3} turns  slowest reply {result.slowest_reply_s:.2f}s  "
+            f"{'; '.join(result.problems)}"
+        )
+    passed = sum(r.passed for r in results)
+    who = f"{args.model} at {args.effort} effort" if args.claude else "offline stand-in, not Claude"
+    print(f"\n{passed} of {len(results)} passed ({who})")
+    Path("reports").mkdir(exist_ok=True)
+    path = Path("reports") / f"{datetime.now(UTC):%Y%m%d-%H%M%S}.json"
+    path.write_text(
+        json.dumps({"brain": who, "results": [r.model_dump() for r in results]}, indent=2)
+    )
+    print(f"Transcripts saved to {path}")
+    sys.exit(passed != len(results))
+
+
+def print_call(result: Result) -> None:
+    for event in result.events:
+        mark = "" if event.allowed is None else ("allowed: " if event.allowed else "stopped: ")
+        print(f"{LABELS[event.who]:>6} | {mark}{event.text}")
+    print(f"\nCallback: {result.callback}")
+    for problem in result.problems:
+        print(f"Problem: {problem}")
