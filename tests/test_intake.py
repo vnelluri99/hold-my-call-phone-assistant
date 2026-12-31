@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import pytest
 
 from hold_my_call.brain import RecordedBrain, Reply, ToolCall
@@ -18,7 +20,10 @@ def proposal(**changes):
     return Reply(tool_calls=[ToolCall(id="p", name="propose_request", input={**values, **changes})])
 
 
-def intake(*replies, problem=None):
+NOW = datetime(2027, 1, 5, 14, 0)  # a Tuesday
+
+
+def intake(*replies, problem=None, **options):
     started = []
 
     def start(request):
@@ -27,7 +32,9 @@ def intake(*replies, problem=None):
             raise CannotCall(problem)
         return "123456"
 
-    return IntakeAgent(RecordedBrain(list(replies)), start, "calls dot test"), started
+    return IntakeAgent(
+        RecordedBrain(list(replies)), start, "calls dot test", now=lambda: NOW, **options
+    ), started
 
 
 def test_reads_back_then_starts_on_a_yes():
@@ -81,8 +88,166 @@ def test_clear_yes():
     assert not clear_yes("That's not right") and not clear_yes("Hmm")
 
 
+def test_a_question_is_not_a_yes():
+    assert not clear_yes("Sure, what was the deposit?")
+
+
+def test_running_out_of_time():
+    agent, _ = intake(proposal())
+    agent.on_line(DETAILS)
+    assert "no call was made" in agent.time_up()
+    agent.on_line("Yes")
+    assert agent.time_up() == ""  # the call is being made, so say nothing that denies it
+
+
 def test_a_read_back_nobody_heard_cannot_be_agreed_to():
     agent, started = intake(proposal(), proposal())
     assert agent.on_line(DETAILS, lambda words, must=False: must).speech == ""
     assert "Let me check" in agent.on_line("Yes").speech
     assert started == []
+
+
+WANTED = "It's for Robin Vale, Friday between 6 and 8, four of us, twenty dollars at most."
+
+
+def booking(**changes):
+    values = {
+        "kind": "restaurant",
+        "name": "Robin Vale",
+        "day": "2027-01-08",
+        "earliest": "18:00",
+        "latest": "20:00",
+        "max_usd": 20,
+        "people": 4,
+        "problem": "",
+        "new_patient": False,
+    }
+    return Reply(tool_calls=[ToolCall(id="b", name="propose_booking", input={**values, **changes})])
+
+
+def test_books_a_table():
+    agent, started = intake(booking())
+    speech = agent.on_line(WANTED).speech
+    assert "a table for 4 people on Friday, January 8, between 6 PM and 8 PM" in speech
+    assert "deposit up to $20" in speech
+    assert "calling the restaurant now" in agent.on_line("Yes").speech
+    assert started[0].earliest == 18 * 60
+
+
+def test_books_a_plumber():
+    problem = "the sink is leaking"
+    change = {"kind": "plumber", "problem": problem, "earliest": "09:00", "latest": "09:00"}
+    agent, started = intake(booking(**change))
+    speech = agent.on_line(WANTED).speech
+    assert problem in speech and "at 9 AM" in speech and "a visit costing up to $20" in speech
+    agent.on_line("Yes")
+    assert started[0].problem == problem and started[0].people == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "Sam Hill"},
+        {"day": "2027-01-04"},
+        {"day": "2028-01-08"},
+        {"day": "Friday"},
+        {"earliest": "20:00", "latest": "18:00"},
+        {"earliest": "6 PM"},
+        {"day": "2027-01-05", "earliest": "09:00", "latest": "12:00"},
+        {"people": 0},
+        {"kind": "plumber"},
+    ],
+)
+def test_impossible_bookings_are_not_read_back(change):
+    agent, _ = intake(booking(**change), Reply(text="Could you say that again?"))
+    assert agent.on_line(WANTED).speech == "Could you say that again?"
+
+
+@pytest.mark.parametrize("kind", ["gym", "restaurant", "plumber", "doctor", "dentist", "pickup"])
+def test_demo_details_only_when_asked_for(kind):
+    demo = Reply(tool_calls=[ToolCall(id="s", name="propose_sample", input={"kind": kind})])
+    agent, started = intake(demo)
+    assert "Robin Vale" in agent.on_line("Demo, please.").speech
+    assert agent.on_line("Yes").hang_up and len(started) == 1
+    agent, _ = intake(demo, Reply(text="What name?"))
+    assert agent.on_line("I need to make a call.").speech == "What name?"
+
+
+def test_callers_abroad_are_sent_to_the_live_page():
+    agent, started = intake(booking(), can_call_back=False)
+    speech = agent.on_line(WANTED).speech
+    assert "web page" in speech and "call you back" not in speech
+    speech = agent.on_line("Yes").speech
+    assert "see the result" in speech and "ring you back" not in speech and len(started) == 1
+
+
+def test_books_a_doctor():
+    change = {"kind": "doctor", "problem": "a sore knee", "new_patient": True, "max_usd": 0}
+    agent, started = intake(booking(**change))
+    speech = agent.on_line(WANTED).speech
+    assert "doctor's appointment on Friday" in speech and "no booking fee" in speech
+    assert "a sore knee, for a new patient" in speech
+    agent.on_line("Yes")
+    assert started[0].new_patient and started[0].private == "a sore knee"
+
+
+HUNGRY = (
+    "It's for Robin Vale, two margherita pizzas and a caesar salad, Friday 6 to 7, $40 at most."
+)
+
+
+def order(**changes):
+    values = {
+        "name": "Robin Vale",
+        "day": "2027-01-08",
+        "earliest": "18:00",
+        "latest": "19:00",
+        "max_usd": 40,
+        "items": [
+            {"name": "margherita pizzas", "quantity": 2},
+            {"name": "caesar salad", "quantity": 1},
+        ],
+        "swaps": False,
+    }
+    return Reply(tool_calls=[ToolCall(id="o", name="propose_order", input={**values, **changes})])
+
+
+def test_orders_food():
+    agent, started = intake(order())
+    speech = agent.on_line(HUNGRY).speech
+    assert "2 margherita pizzas and 1 caesar salad for pickup on Friday" in speech
+    assert "up to $40 in total" in speech and "I won't place the order" in speech
+    assert "calling the restaurant now" in agent.on_line("Yes").speech
+    assert started[0].items[0].quantity == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"items": []},
+        {"items": [{"name": "caesar salad", "quantity": 1}] * 4},
+        {"items": [{"name": "garlic bread", "quantity": 1}]},
+        {"items": [{"name": "caesar salad", "quantity": 0}]},
+        {"max_usd": 0},
+        {"name": "Sam Hill"},
+        {"day": "2027-01-04"},
+    ],
+)
+def test_impossible_orders_are_not_read_back(change):
+    agent, _ = intake(order(**change), Reply(text="Could you say that again?"))
+    assert agent.on_line(HUNGRY).speech == "Could you say that again?"
+
+
+@pytest.mark.parametrize(
+    ("words", "taken"),
+    [
+        ("My son is allergic to nuts.", False),
+        ("We have a peanut allergy.", False),
+        ("No allergies.", True),
+        ("Nobody's allergic, no food allergies.", True),
+    ],
+)
+def test_orders_with_an_allergy_are_not_taken(words, taken):
+    agent, _ = intake(order(), Reply(text="Please ring them yourself."))
+    speech = agent.on_line(f"{HUNGRY} {words}").speech
+    assert ("Is that right" in speech) is taken

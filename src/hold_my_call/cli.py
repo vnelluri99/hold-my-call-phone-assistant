@@ -12,7 +12,7 @@ from .offline import OfflineBrain
 from .scenarios import SCENARIOS
 from .simulate import Result, run
 
-LABELS = {"rep": "Gym", "caller": "You", "agent": "Agent", "keys": "Keys", "check": "Check"}
+LABELS = {"rep": "Them", "caller": "You", "agent": "Agent", "keys": "Keys", "check": "Check"}
 
 
 def main() -> None:
@@ -31,11 +31,19 @@ def main() -> None:
             command.add_argument("--situation", choices=names, default="sales_pitch")
     serve = commands.add_parser("serve", help="answer phone calls through Twilio (costs money)")
     serve.add_argument("--port", type=int, default=8080)
+    serve.add_argument("--host", default="127.0.0.1")
+    commands.add_parser("ready", help="check that a real call would work, without making one")
     args = parser.parse_args()
 
     if args.command == "serve":
-        uvicorn.run("hold_my_call.server:app_from_env", factory=True, port=args.port)
+        uvicorn.run(
+            "hold_my_call.server:app_from_env", factory=True, host=args.host, port=args.port
+        )
         return
+    if args.command == "ready":
+        from .ready import main as ready
+
+        sys.exit(ready())
 
     def brain():
         return ClaudeBrain(args.model, args.effort) if args.claude else OfflineBrain()

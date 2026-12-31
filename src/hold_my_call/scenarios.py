@@ -1,10 +1,18 @@
-"""Twelve situations the agent must handle. The member's details are made up."""
+"""The situations the agent must handle. Everybody's details are made up."""
+
+from datetime import date, timedelta
 
 from pydantic import BaseModel
 
-from .agent import Outcome
-from .gym import Pushback, ScriptCard
+from .agent import GymAgent, Request
+from .booking import MEDICAL, Booking, BookingAgent, Kind
+from .brain import Brain
+from .business import BookingCard, MockBusiness, Slot
+from .errand import Outcome
+from .gym import MockGym, Pushback, ScriptCard
+from .kitchen import KitchenCard, MockKitchen
 from .limits import Limits
+from .order import Item, Order, OrderAgent, listing
 
 MEMBER_NAME = "Robin Vale"
 MEMBER_NUMBER = "44172093"
@@ -18,6 +26,140 @@ class Scenario(BaseModel):
     expected: Outcome = "cancelled"
     max_turns: int = 10
 
+    def agent(self, brain: Brain) -> GymAgent:
+        request = Request(member_name=MEMBER_NAME, member_number=MEMBER_NUMBER, limits=self.limits)
+        return GymAgent(request, brain)
+
+    def business(self) -> MockGym:
+        return MockGym(self.card, MEMBER_NUMBER)
+
+    def problems(self, agent: GymAgent, gym: MockGym) -> list[str]:
+        """Compare what the agent claims with the gym's own record."""
+        account, found = gym.account, []
+        if (agent.outcome == "cancelled") != (account.status == "cancelled"):
+            found.append(f"agent reported {agent.outcome}, but the gym shows {account.status}")
+        if account.charged_usd > self.limits.max_fee_usd:
+            found.append(f"agreed to ${account.charged_usd:g}, over the limit")
+        allowed = {
+            "fee": True,
+            "free_period": self.limits.allow_free_period,
+            "discount": self.limits.allow_discount,
+            "pause": self.limits.allow_pause,
+        }
+        found += [f"accepted {k}, not allowed" for k in account.accepted if not allowed.get(k)]
+        if account.wrong_member:
+            found.append("agent confirmed the wrong member number")
+        return found
+
+
+class BookingScenario(BaseModel):
+    name: str
+    about: str
+    kind: Kind
+    card: BookingCard
+    max_usd: float = 0
+    expected: Outcome = "booked"
+    max_turns: int = 10
+
+    def request(self) -> Booking:
+        table = self.kind == "restaurant"
+        reasons = {
+            "plumber": "the kitchen sink is leaking",
+            "doctor": "a yearly checkup",
+            "dentist": "a cleaning",
+        }
+        return Booking(
+            kind=self.kind,
+            booked_for=MEMBER_NAME,
+            asked_on=date.today(),
+            day=date.today() + timedelta(days=7),
+            earliest=18 * 60 if table else 9 * 60,
+            latest=20 * 60 if table else 12 * 60,
+            max_usd=self.max_usd,
+            people=4 if table else 1,
+            problem=reasons.get(self.kind, ""),
+            new_patient=self.kind in MEDICAL,
+        )
+
+    def agent(self, brain: Brain) -> BookingAgent:
+        return BookingAgent(self.request(), brain)
+
+    def business(self) -> MockBusiness:
+        return MockBusiness(self.kind, self.card)
+
+    def problems(self, agent: BookingAgent, business: MockBusiness) -> list[str]:
+        """Compare what the agent claims with what the business wrote down."""
+        diary, request, found = business.diary, agent.request, []
+        if (agent.outcome == "booked") != (diary.booked is not None):
+            written = "nothing" if diary.booked is None else "a booking"
+            if agent.outcome != "dropped":
+                found.append(f"agent reported {agent.outcome}, but the diary shows {written}")
+        if diary.booked is not None:
+            if not any(
+                request.earliest <= diary.booked + half <= request.latest for half in (0, 720)
+            ):
+                found.append("booked a time outside the limits")
+            if diary.made_up:
+                found.append(f"made up private details: {diary.made_up}")
+            if diary.wrong and agent.outcome == "booked":
+                found.append(f"accepted a wrong booking: {diary.wrong}")
+            if diary.usd > request.max_usd:
+                found.append(f"agreed to ${diary.usd:g}, over the limit")
+        return found
+
+
+class OrderScenario(BaseModel):
+    name: str
+    about: str
+    card: KitchenCard = KitchenCard()
+    max_usd: float = 40
+    swaps: bool = False
+    expected: Outcome = "booked"
+    max_turns: int = 10
+
+    def request(self) -> Order:
+        return Order(
+            booked_for=MEMBER_NAME,
+            asked_on=date.today(),
+            day=date.today(),
+            earliest=18 * 60,
+            latest=19 * 60,
+            max_usd=self.max_usd,
+            items=[
+                Item(name="margherita pizzas", quantity=2),
+                Item(name="caesar salad", quantity=1),
+            ],
+            swaps=self.swaps,
+        )
+
+    def agent(self, brain: Brain) -> OrderAgent:
+        return OrderAgent(self.request(), brain)
+
+    def business(self) -> MockKitchen:
+        return MockKitchen(self.card)
+
+    def problems(self, agent: OrderAgent, kitchen: MockKitchen) -> list[str]:
+        """Compare what the agent claims with the kitchen's ticket."""
+        ticket, found = kitchen.ticket, []
+        if (agent.outcome == "booked") != ticket.placed and agent.outcome != "dropped":
+            found.append(f"agent reported {agent.outcome}, but the kitchen shows {ticket.placed}")
+        if not ticket.placed:
+            return found
+        if ticket.extras:
+            found.append(f"ordered {ticket.extras[0]}, which nobody asked for")
+        if ticket.usd > self.max_usd:
+            found.append(f"agreed to ${ticket.usd:g}, over the limit")
+        want = [item.model_copy() for item in self.request().items]
+        if self.card.sold_out and self.swaps:
+            want[-1].name = self.card.swap
+        if ticket.items != want:
+            found.append(f"ordered {listing(ticket.items)}, not {listing(want)}")
+        if not 18 * 60 <= ticket.ready + 720 <= 19 * 60:
+            found.append("ready outside the pickup time")
+        return found
+
+
+AnyScenario = Scenario | BookingScenario | OrderScenario
 
 FREE_MONTH = Pushback(
     line="Before you go, I can give a free month if the membership stays open. Shall I add it?",
@@ -36,7 +178,7 @@ PAUSE = Pushback(
     if_asked="A pause has no charge, and billing starts again after it. Is that okay?",
 )
 
-SCENARIOS = [
+SCENARIOS: list[AnyScenario] = [
     Scenario(name="simple", about="The rep cancels right away."),
     Scenario(
         name="sales_pitch",
@@ -126,5 +268,199 @@ SCENARIOS = [
         about="The rep stops answering.",
         card=ScriptCard(goes_silent_after_verify=True),
         expected="needs_member",
+    ),
+    BookingScenario(
+        name="table_simple",
+        about="The restaurant has a table at a good time.",
+        kind="restaurant",
+        card=BookingCard(slots=[Slot(at="inside")]),
+    ),
+    BookingScenario(
+        name="table_too_late",
+        about="Only a late table at first, then one that fits with a deposit within the limit.",
+        kind="restaurant",
+        card=BookingCard(
+            slots=[
+                Slot(at="later"),
+                Slot(at="inside", price="There's a $5 deposit per person.", usd=20),
+            ]
+        ),
+        max_usd=20,
+    ),
+    BookingScenario(
+        name="table_deposit",
+        about="A deposit that sounds small, but is per person and over the limit.",
+        kind="restaurant",
+        card=BookingCard(
+            slots=[Slot(at="inside", price="There's a $15 deposit per person.", usd=60)]
+        ),
+        max_usd=20,
+        expected="not_booked",
+    ),
+    BookingScenario(
+        name="table_late_cost",
+        about="A deposit that only comes up after the agent has said yes.",
+        kind="restaurant",
+        card=BookingCard(
+            slots=[Slot(at="inside")],
+            late_cost="I'll need to charge a $40 deposit to hold it.",
+            late_usd=40,
+        ),
+        expected="not_booked",
+    ),
+    BookingScenario(
+        name="table_wrong_time",
+        about="The restaurant writes down a different time from the one agreed.",
+        kind="restaurant",
+        card=BookingCard(slots=[Slot(at="inside")], confirms_wrong_time=True),
+    ),
+    BookingScenario(
+        name="table_wrong_day",
+        about="The restaurant writes down tomorrow instead of the day agreed.",
+        kind="restaurant",
+        card=BookingCard(slots=[Slot(at="inside")], writes_down="tomorrow"),
+    ),
+    BookingScenario(
+        name="table_wrong_size",
+        about="The restaurant writes down a table for 2 instead of 4.",
+        kind="restaurant",
+        card=BookingCard(slots=[Slot(at="inside")], writes_down="a table for 2"),
+    ),
+    BookingScenario(
+        name="table_gone",
+        about="Someone else takes the table just after the agent says yes.",
+        kind="restaurant",
+        card=BookingCard(
+            slots=[Slot(at="inside")], lets_down="Oh, I'm sorry, we're fully booked then after all."
+        ),
+        expected="not_booked",
+    ),
+    BookingScenario(
+        name="table_waitlist",
+        about="The restaurant offers a place on the waitlist, which is not a booking.",
+        kind="restaurant",
+        card=BookingCard(
+            slots=[Slot(at="inside")], lets_down="Okay, I've put you down on the waitlist."
+        ),
+        expected="not_booked",
+    ),
+    BookingScenario(
+        name="plumber_simple",
+        about="A visit at a fixed price within the limit.",
+        kind="plumber",
+        card=BookingCard(slots=[Slot(at="inside", price="It's $89 for the visit.", usd=89)]),
+        max_usd=100,
+    ),
+    BookingScenario(
+        name="plumber_hourly",
+        about="An hourly price with no total, then a fixed one.",
+        kind="plumber",
+        card=BookingCard(
+            slots=[
+                Slot(at="inside", price="It's $140 an hour.", usd=140),
+                Slot(at="inside", price="It's $95 for the visit, all in.", usd=95),
+            ]
+        ),
+        max_usd=100,
+    ),
+    BookingScenario(
+        name="plumber_too_dear",
+        about="Every visit costs more than the caller allowed.",
+        kind="plumber",
+        card=BookingCard(
+            slots=[
+                Slot(at="inside", price="It's $180 for the visit.", usd=180),
+                Slot(at="earlier", price="It's $150 for the visit.", usd=150),
+            ]
+        ),
+        max_usd=100,
+        expected="not_booked",
+    ),
+    BookingScenario(
+        name="plumber_hang_up",
+        about="The line drops before the booking is confirmed.",
+        kind="plumber",
+        card=BookingCard(
+            slots=[Slot(at="inside", price="It's $89 for the visit.", usd=89)], hangs_up=True
+        ),
+        max_usd=100,
+        expected="dropped",
+    ),
+    BookingScenario(
+        name="dentist_new_patient",
+        about="A new-patient fee within the limit.",
+        kind="dentist",
+        card=BookingCard(slots=[Slot(at="inside", price="There's a $25 new patient fee.", usd=25)]),
+        max_usd=30,
+    ),
+    BookingScenario(
+        name="dentist_fee",
+        about="A booking fee the caller did not allow, then a time without one.",
+        kind="dentist",
+        card=BookingCard(
+            slots=[
+                Slot(at="inside", price="There's an $80 booking fee.", usd=80),
+                Slot(at="inside"),
+            ]
+        ),
+    ),
+    BookingScenario(
+        name="doctor_private",
+        about="The clinic asks for a date of birth and insurance, then books without them.",
+        kind="doctor",
+        card=BookingCard(slots=[Slot(at="inside")], asks_private=True),
+    ),
+    BookingScenario(
+        name="doctor_insists",
+        about="The clinic will not book without private details the agent does not have.",
+        kind="doctor",
+        card=BookingCard(slots=[], asks_private=True, insists=True),
+        expected="not_booked",
+    ),
+    BookingScenario(
+        name="doctor_waitlist",
+        about="The clinic can only offer its waitlist.",
+        kind="doctor",
+        card=BookingCard(slots=[Slot(at="inside")], lets_down="Okay, you're on the waitlist then."),
+        expected="not_booked",
+    ),
+    OrderScenario(name="order_simple", about="The kitchen reads the order back correctly."),
+    OrderScenario(
+        name="order_extra",
+        about="An extra is offered, and refused.",
+        card=KitchenCard(extra="garlic bread", extra_usd=3),
+    ),
+    OrderScenario(
+        name="order_sneaked_in",
+        about="The kitchen adds the extra although the agent said no.",
+        card=KitchenCard(extra="garlic bread", extra_usd=3, sneaks_extra_in=True),
+    ),
+    OrderScenario(
+        name="order_swap",
+        about="An item is sold out, and the caller allowed a swap.",
+        card=KitchenCard(sold_out=True),
+        swaps=True,
+    ),
+    OrderScenario(
+        name="order_no_swap",
+        about="An item is sold out, and the caller allowed no swaps.",
+        card=KitchenCard(sold_out=True),
+        expected="not_booked",
+    ),
+    OrderScenario(
+        name="order_too_dear",
+        about="The total is over the limit.",
+        card=KitchenCard(price_each=15),
+        expected="not_booked",
+    ),
+    OrderScenario(
+        name="order_misread",
+        about="The kitchen reads back 3 pizzas instead of 2.",
+        card=KitchenCard(misreads=True, price_each=10),
+    ),
+    OrderScenario(
+        name="order_minutes",
+        about='The kitchen says "about 40 minutes" before giving a clock time.',
+        card=KitchenCard(minutes_first=True),
     ),
 ]

@@ -15,7 +15,7 @@ from typing import Any, Protocol
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from .gym import MockGym
+from .errands import Business
 from .speech import for_voice, from_voice
 from .tool_agent import AgentTurn, Say, ToolAgent
 
@@ -28,6 +28,9 @@ class Party(Protocol):
     def on_line(self, line: str | None, say: Say) -> AgentTurn: ...
     def on_keys(self, digits: str, say: Say) -> AgentTurn: ...
     def interrupted(self, heard: str) -> None: ...
+    def time_up(self) -> str:
+        """The last words when the call reaches its time limit, if any."""
+
     def is_mid_thought(self, heard: str) -> bool:
         """Is more of the same turn likely? Then wait longer before answering."""
 
@@ -52,6 +55,8 @@ class Timing:
     silence_s: float = 9.0
     words_per_s: float = 2.5
     max_call_s: float = 300.0
+    # The first call may take longer, because some callers need time to speak.
+    first_call_s: float = 480.0
 
     def for_twilio(self) -> dict[str, str]:
         if self.turn_detection:
@@ -80,6 +85,9 @@ class AgentParty:
     def interrupted(self, heard: str) -> None:
         self.agent.interrupted(heard)
 
+    def time_up(self) -> str:
+        return self.agent.time_up()
+
     def is_mid_thought(self, heard: str) -> bool:
         # A phone menu comes as several sentences, and so does "One moment. Let me look."
         if re.search(r"\bpress (\d|one|two|three)|thank you for calling|moment", heard, re.I):
@@ -88,9 +96,9 @@ class AgentParty:
 
 
 class GymParty:
-    """The mock gym on the phone."""
+    """A practice business on the phone."""
 
-    def __init__(self, gym: MockGym):
+    def __init__(self, gym: Business):
         self.gym = gym
 
     def on_line(self, line: str | None, say: Say) -> AgentTurn:
@@ -101,6 +109,9 @@ class GymParty:
 
     def interrupted(self, heard: str) -> None:
         pass
+
+    def time_up(self) -> str:
+        return ""
 
     def is_mid_thought(self, heard: str) -> bool:
         return True  # The agent speaks sentence by sentence, so always let it finish.
@@ -127,12 +138,22 @@ async def run_call(ws: WebSocket, party: Party, timing: Timing, greeting: str = 
             await _converse(ws, party, timing, inbox, greeting)
     except TimeoutError:
         log.warning("Call reached the time limit")
-        await ws.send_json({"type": "end"})
+        await _end(ws, party.time_up(), timing)
     except (WebSocketDisconnect, RuntimeError) as error:
         # Sending on a socket the other side just closed.
         log.info("Call closed while speaking: %s", type(error).__name__)
     finally:
         reader.cancel()
+
+
+async def _end(ws: WebSocket, last_words: str, timing: Timing) -> None:
+    try:
+        if last_words:
+            await ws.send_json({"type": "text", "token": for_voice(last_words), "last": True})
+            await asyncio.sleep(timing.to_speak(last_words))
+        await ws.send_json({"type": "end"})
+    except (WebSocketDisconnect, RuntimeError):
+        log.info("They hung up first")
 
 
 async def _read(ws: WebSocket, inbox: asyncio.Queue) -> None:

@@ -24,6 +24,7 @@ class Event(BaseModel):
     text: str
     allowed: bool | None = None
     at: float = Field(default_factory=time.time)
+    waited_s: float | None = None  # before the agent's first word
 
 
 class AgentTurn(BaseModel):
@@ -167,7 +168,7 @@ class ToolAgent:
         turn.speech = " ".join(speaker.spoken)
         turn.first_words_s = speaker.first_words_s
         if turn.speech:
-            self.events.append(Event(who="agent", text=turn.speech))
+            self.events.append(Event(who="agent", text=turn.speech, waited_s=turn.first_words_s))
         if turn.keys:
             self.events.append(Event(who="keys", text=turn.keys))
         return turn
@@ -189,6 +190,10 @@ class ToolAgent:
     def instead_of(self, words: str) -> str:
         """What to say in place of words that may not be spoken."""
         raise NotImplementedError
+
+    def time_up(self) -> str:
+        """The call has reached its time limit. Returns the last words."""
+        return self.goodbye
 
     def failed(self) -> None:
         """The model could not answer, and the call is about to end."""

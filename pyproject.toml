@@ -1,7 +1,7 @@
 [project]
 name = "hold-my-call"
 version = "0.1.0"
-description = "A phone agent that makes the annoying call for you and calls back with the result"
+description = "A phone assistant that makes the calls you find hard, then rings you back with the result"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -9,9 +9,11 @@ license-files = ["LICENSE"]
 dependencies = [
     "anthropic>=2.25,<3",
     "fastapi>=0.115",
+    "httpx2>=2.18",
     "pydantic>=2.9,<3",
     "python-multipart>=0.0.12",
     "twilio>=9.14,<10",
+    "tzdata>=2026.6",
     "uvicorn[standard]>=0.30",
 ]
 
@@ -37,4 +39,8 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["brains(brain): who plays the agent on the gym call"]
+markers = [
+    "brains(brain): who plays the agent on the outgoing call",
+    "timing(**changes): call timing that differs from the other tests",
+    "first_call(reply): what the agent proposes on the first call",
+]

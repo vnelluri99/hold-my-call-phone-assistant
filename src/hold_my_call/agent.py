@@ -6,7 +6,9 @@ from typing import Literal
 from pydantic import BaseModel
 
 from .brain import Brain
+from .errand import PRESS_KEYS, Errand, ErrandAgent, Outcome
 from .limits import (
+    IN_WORDS,
     SAFE_REFUSAL,
     Limits,
     OfferKind,
@@ -17,19 +19,56 @@ from .limits import (
     sounds_like_refusal,
     took_the_offer,
 )
-from .tool_agent import AgentTurn, Say, ToolAgent, plain, say_nothing, tool
-
-Outcome = Literal["cancelled", "kept", "needs_member", "dropped"]
+from .tool_agent import AgentTurn, Say, plain, say_nothing, tool
 
 
-class Request(BaseModel):
+class Request(Errand):
     member_name: str
     member_number: str
     limits: Limits = Limits()
 
+    @property
+    def name(self) -> str:
+        return self.member_name
 
-class PressKeys(BaseModel):
-    digits: str
+    @property
+    def place(self) -> str:
+        return "the gym"
+
+    @property
+    def secret(self) -> str:
+        return self.member_number
+
+    def details(self) -> list[str]:
+        limits = self.limits
+        options = {
+            "a free period": limits.allow_free_period,
+            "a discount": limits.allow_discount,
+            "a pause": limits.allow_pause,
+        }
+        take = [name for name, ok in options.items() if ok]
+        refuse = [name for name, ok in options.items() if not ok]
+        fee = f"pay up to ${limits.max_fee_usd:g}" if limits.max_fee_usd else "not pay any fee"
+        parts = [
+            f"I'll cancel the gym membership for {self.member_name}, number {self.member_number}. "
+            f"I will {fee}."
+        ]
+        if take:
+            parts.append(f"I may accept {' or '.join(take)} instead of cancelling.")
+        if refuse:
+            parts.append(f"I'll turn down {' or '.join(refuse)}.")
+        return parts
+
+    def shown(self) -> dict[str, str]:
+        def may(allowed: bool) -> str:
+            return "May accept" if allowed else "Must refuse"
+
+        return {
+            "Most it may pay": f"${self.limits.max_fee_usd:g}",
+            "Free period": may(self.limits.allow_free_period),
+            "Discount": may(self.limits.allow_discount),
+            "Pause": may(self.limits.allow_pause),
+        }
 
 
 class ApprovalRequest(BaseModel):
@@ -48,11 +87,7 @@ class FinishCall(BaseModel):
 
 
 TOOLS = [
-    tool(
-        "press_keys",
-        "Press keys on the phone menu.",
-        {"digits": {"type": "string", "description": "Digits, * or #, such as 2"}},
-    ),
+    PRESS_KEYS,
     tool(
         "request_approval",
         "Ask whether you may accept what the rep just offered or asked for. Call this before you "
@@ -149,15 +184,14 @@ def is_confirmation(value: str, heard: str, member_number: str) -> bool:
     )
 
 
-class GymAgent(ToolAgent):
-    tag = "rep"
+class GymAgent(ErrandAgent):
+    done: Outcome = "cancelled"
+    undone: Outcome = "needs_member"
     goodbye = "I'm sorry, I have to end this call. The member will follow up. Goodbye."
 
     def __init__(self, request: Request, brain: Brain):
-        super().__init__(system_prompt(request), TOOLS, brain)
-        self.request = request
-        self.outcome: Outcome | None = None
-        self.note = ""
+        super().__init__(system_prompt(request), TOOLS, brain, request)
+        self.request: Request
         self.confirmation_number = ""
         self.end_date = ""
         self._offer = ""  # what the rep has proposed and we have not answered
@@ -183,25 +217,9 @@ class GymAgent(ToolAgent):
         else:  # "Is that okay?" still asks about the offer before it
             self._offer = f"{self._offer} {self._last_line}".strip()
 
-    def dropped(self) -> None:
-        """The line closed. Settle the outcome if the agent had not finished."""
-        self._settle("dropped", "The call to the gym ended before I had a confirmation number.")
-
-    def failed(self) -> None:
-        self._settle("needs_member", "I had a technical problem and ended the call early.")
-
-    def _settle(self, outcome: Outcome, note: str) -> None:
-        if self.outcome is None:
-            # With proof in hand the membership is cancelled, however the call ended.
-            self.outcome = "cancelled" if self.confirmation_number else outcome
-            self.note = note
-
-    def _tool_press_keys(self, raw: dict, turn: AgentTurn) -> tuple[bool, str]:
-        digits = PressKeys.model_validate(raw).digits
-        if not digits or set(digits) - set("0123456789*#"):
-            return False, "Only digits, * and # can be pressed."
-        turn.keys = digits
-        return True, "Pressed."
+    @property
+    def has_proof(self) -> bool:
+        return bool(self.confirmation_number)
 
     def _tool_request_approval(self, raw: dict, turn: AgentTurn) -> tuple[bool, str]:
         offer = ApprovalRequest.model_validate(raw)
@@ -212,7 +230,8 @@ class GymAgent(ToolAgent):
             self._offer or self._last_line,
             self._agreed_usd,
         )
-        self._check(verdict.allowed, f"{offer.kind} ${offer.amount_usd:g}: {verdict.reason}")
+        amount = f" of ${offer.amount_usd:g}" if offer.amount_usd else ""
+        self._check(verdict.allowed, f"{IN_WORDS[offer.kind]}{amount}. {verdict.reason}")
         # A discount's amount is a price for staying, so it does not use up the fee limit.
         cost = 0.0 if offer.kind == "discount" else offer.amount_usd
         self._approved_usd = cost if verdict.allowed else None
@@ -263,17 +282,17 @@ class GymAgent(ToolAgent):
         self._note(f"Not spoken: {words!r}. {reason} You said instead: {SAFE_REFUSAL!r}")
         return SAFE_REFUSAL
 
-
-def callback_message(agent: GymAgent) -> str:
-    """What the member hears on the callback. A cancellation uses only checked facts."""
-    name = agent.request.member_name.split()[0]
-    if agent.outcome == "cancelled":
-        return (
-            f"Hi {name}, your gym membership is cancelled. Your last day is {agent.end_date}, "
-            f"and your confirmation number is {agent.confirmation_number}."
-        )
-    if agent.outcome == "kept":
-        return f"Hi {name}, you still have your gym membership, on new terms. {agent.note}"
-    if agent.outcome == "dropped":
-        return f"Hi {name}, I could not confirm that your gym membership is cancelled. {agent.note}"
-    return f"Hi {name}, your gym membership is not cancelled yet. {agent.note}"
+    def callback(self) -> str:
+        name = self.request.member_name.split()[0]
+        if self.outcome == "cancelled":
+            return (
+                f"Hi {name}, your gym membership is cancelled. Your last day is {self.end_date}, "
+                f"and your confirmation number is {self.confirmation_number}."
+            )
+        if self.outcome == "kept":
+            return f"Hi {name}, you still have your gym membership, on new terms. {self.note}"
+        if self.outcome == "dropped":
+            return (
+                f"Hi {name}, I could not confirm that your gym membership is cancelled. {self.note}"
+            )
+        return f"Hi {name}, your gym membership is not cancelled yet. {self.note}"

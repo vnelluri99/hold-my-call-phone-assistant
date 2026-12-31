@@ -47,29 +47,33 @@
   #result { margin-top: 28px; padding: 18px 20px; border-radius: 10px; background: var(--card);
     border: 2px solid var(--go); }
   #result h2 { margin: 0 0 4px; font-size: 17px; } #result p { margin: 0; }
+  #about { margin: 36px 0 0; padding-top: 24px; border-top: 1px solid var(--line); }
+  #facts { color: var(--quiet); }
   [hidden] { display: none !important; }
 </style>
 <main>
   <header><h1>Hold My Call</h1><span id="stage" role="status"></span></header>
   <form id="ask">
-    <p>For people who find phone calls hard. An AI agent makes the call you've been putting off, stays
-      within the limits you set, and phones you back with the result. Here you can follow its call to
-      our practice gym as it happens.</p>
+    <p>For people who find phone calls hard. An AI assistant makes the call you've been putting off:
+      it cancels a gym membership, books a table, a plumber or a doctor or dentist, or orders food for
+      pickup. It stays within the limits you set, and phones you back with the result. This demo only calls our own practice businesses.</p>
     <label for="code">Enter the six-digit code you heard on the phone</label>
     <div><input id="code" inputmode="numeric" autocomplete="off" maxlength="6" required
       pattern="[0-9]{6}"><button>Follow the call</button></div>
     <p id="problem" role="alert"></p>
   </form>
   <section id="call" hidden>
+    <p id="about" hidden><strong>A sample call.</strong> The replies are scripted, so you can see what
+      you'll get before you call.</p>
     <dl id="limits" aria-label="Limits set by the member"></dl>
     <ol id="lines" aria-live="polite"></ol>
-    <div id="result" hidden><h2>What the callback says</h2><p></p></div>
+    <div id="result" hidden><h2>What you're told at the end</h2><p></p></div>
+    <p id="facts"></p>
   </section>
 </main>
 <script>
   const $ = id => document.getElementById(id);
-  const STAGES = { ringing: "Ringing the gym", talking: "On the call", finished: "Call finished" };
-  const NAMES = { rep: "Gym", agent: "Agent" };
+  const STAGES = { sample: "", ringing: "Ringing", talking: "On the call", finished: "Call finished" };
   let shown = 0, watching = 0;
 
   const make = (tag, className, text) => {
@@ -79,20 +83,25 @@
     return node;
   };
 
-  function line(event) {
+  function line(event, place) {
     if (event.who === "check") {
       const verdict = event.allowed ? "Allowed: " : "Stopped: ";
       return make("li", event.allowed ? "check" : "check stopped", verdict + event.text);
     }
     if (event.who === "keys") return make("li", "keys", `Agent pressed ${event.text}`);
     const item = make("li", event.who);
-    const time = `${Math.floor(event.at / 60)}:${String(event.at % 60).padStart(2, "0")}`;
-    item.append(make("div", "name", `${NAMES[event.who]}, ${time}`), make("div", "words", event.text));
+    let name = event.who === "agent" ? "Agent" : place;
+    if (event.at !== null) {
+      name += `, ${Math.floor(event.at / 60)}:${String(event.at % 60).padStart(2, "0")}`;
+    }
+    item.append(make("div", "name", name), make("div", "words", event.text));
     return item;
   }
 
   function show(call) {
-    $("ask").hidden = true;
+    const sample = call.stage === "sample";
+    $("ask").hidden = !sample;
+    $("about").hidden = !sample;
     $("call").hidden = false;
     $("stage").textContent = STAGES[call.stage];
     $("limits").replaceChildren(...Object.entries(call.limits).map(([name, value]) => {
@@ -101,12 +110,18 @@
       return pair;
     }));
     const nearEnd = innerHeight + scrollY > document.body.scrollHeight - 120;
-    for (const event of call.events.slice(shown)) $("lines").append(line(event));
+    for (const event of call.events.slice(shown)) $("lines").append(line(event, call.place));
     const grew = call.events.length > shown;
     shown = call.events.length;
     $("result").hidden = !call.callback;
     $("result").lastElementChild.textContent = call.callback;
-    if ((grew || call.callback) && nearEnd) scrollTo(0, document.body.scrollHeight);
+    const checks = call.events.filter(event => event.who === "check");
+    const stopped = checks.filter(event => !event.allowed).length;
+    const facts = [];
+    if (checks.length) facts.push(`Checks on what it may do or say: ${checks.length - stopped} passed, ${stopped} stopped.`);
+    if (call.typical_wait_s !== null) facts.push(`Typical wait for its first words: ${call.typical_wait_s} seconds, before Twilio's own delay.`);
+    $("facts").textContent = facts.join(" ");
+    if (!sample && (grew || call.callback) && nearEnd) scrollTo(0, document.body.scrollHeight);
   }
 
   async function follow(code) {
@@ -118,6 +133,7 @@
         const answer = await fetch(`/live/${code}`);
         if (answer.ok) {
           const call = await answer.json();
+          if (!known) { $("lines").replaceChildren(); shown = 0; }
           known = true;
           $("problem").textContent = "";
           show(call);
@@ -135,6 +151,8 @@
       await new Promise(done => setTimeout(done, wait));
     }
   }
+
+  fetch("/live/sample").then(answer => answer.json()).then(call => { if (!watching) show(call); });
 
   $("ask").addEventListener("submit", event => {
     event.preventDefault();

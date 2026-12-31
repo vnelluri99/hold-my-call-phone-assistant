@@ -1,14 +1,20 @@
-"""The live page: anyone with the call's code can follow the gym call as text."""
+"""The live page: anyone with the call's code can follow the call as text."""
 
 import re
 import time
 from collections import deque
 from importlib.resources import files
+from statistics import median
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 
-from .calls import Job
+from .errand import Errand
 from .speech import from_voice
+from .tool_agent import Event
+
+if TYPE_CHECKING:
+    from .calls import Job
 
 LIVE_PAGE = files(__package__).joinpath("live.html").read_text()
 
@@ -37,36 +43,54 @@ class GuessLimit:
         self._times.append(time.monotonic())
 
 
-def live_view(job: Job) -> dict:
-    """What the page may show. No phone numbers, and only the end of the member number."""
-    limits = job.request.limits
-    events = list(job.agent.events) if job.agent else []
-    number = job.request.member_number
+def live_view(job: "Job") -> dict:
+    """What the page may show. No phone numbers, and only the end of a member number."""
+    return view(job.stage, job.request, job.agent.events if job.agent else [], job.callback)
+
+
+def view(stage: str, request: Errand, events: list[Event], callback: str) -> dict:
+    events = list(events)
+    secret, private = request.secret, request.private
 
     def hide(text: str) -> str:
-        spoken = r"[ ,-]*".join(number)
-        return re.sub(spoken, f"•••{number[-3:]}", from_voice(text))
+        text = from_voice(text)
+        if secret:
+            text = re.sub(r"[ ,-]*".join(secret), f"•••{secret[-3:]}", text)
+        if private:
+            text = re.sub(re.escape(private), "(private)", text, flags=re.I)
+        return text
 
+    waits = [e.waited_s for e in events if e.waited_s is not None]
     return {
-        "stage": job.stage,
-        "limits": {
-            "Most it may pay": f"${limits.max_fee_usd:g}",
-            "Free period": _may(limits.allow_free_period),
-            "Discount": _may(limits.allow_discount),
-            "Pause": _may(limits.allow_pause),
-        },
+        "stage": stage,
+        "place": request.place.removeprefix("the ").capitalize(),
+        "limits": {name: hide(value) for name, value in request.shown().items()},
         "events": [
             {
                 "who": e.who,
                 "text": hide(e.text),
                 "allowed": e.allowed,
                 "at": round(e.at - events[0].at),
+                "waited_s": None if e.waited_s is None else round(e.waited_s, 1),
             }
             for e in events
         ],
-        "callback": hide(job.callback),
+        "typical_wait_s": round(median(waits), 1) if waits else None,
+        "callback": hide(callback),
     }
 
 
-def _may(allowed: bool) -> str:
-    return "May accept" if allowed else "Must refuse"
+def sample_view() -> dict:
+    """A call for visitors with no code: the gym scenario with scripted replies, not a real call."""
+    from .offline import OfflineBrain
+    from .scenarios import SCENARIOS
+    from .simulate import run
+
+    scenario = next(s for s in SCENARIOS if s.name == "sales_pitch")
+    result = run(scenario, OfflineBrain())
+    shown = view("sample", scenario.agent(OfflineBrain()).request, result.events, result.callback)
+    # Nobody spoke these lines, so times would mean nothing.
+    shown["typical_wait_s"] = None
+    for event in shown["events"]:
+        event["at"] = event["waited_s"] = None
+    return shown

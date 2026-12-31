@@ -1,0 +1,150 @@
+"""The practice takeout restaurant. It follows a script, and knows only what the agent says."""
+
+import re
+
+from pydantic import BaseModel
+
+from .booking import TAKES_IT
+from .business import clock
+from .limits import sounds_like_agreement, sounds_like_refusal
+from .order import COUNTS, Item, listing
+from .speech import from_voice
+from .times import times_in
+
+GREETING = "Thanks for calling Corner Slice, this is Sam. What can I get you for pickup?"
+_COUNT = rf"(\d{{1,2}}|{'|'.join(COUNTS)})"
+_ITEM = re.compile(
+    rf"\b{_COUNT} ([a-z][a-z' -]*?)"
+    rf"(?=,|[.;!?]|$| for | to | at | between | ready|,? and {_COUNT} )",
+    re.I,
+)
+_NOT_FOOD = re.compile(r"^(ai|pm|am|p|a|pickup|takeout|order|name|people|dollars)\b", re.I)
+
+
+class KitchenCard(BaseModel):
+    price_each: float = 12
+    sold_out: bool = False  # the last item, with a swap offered
+    swap: str = "garden salad"
+    extra: str = ""
+    extra_usd: float = 0
+    sneaks_extra_in: bool = False  # adds it although the agent said no, until it objects
+    misreads: bool = False  # one too many of the first item, until the agent objects
+    minutes_first: bool = False  # "about forty minutes" before a clock time
+
+
+class Ticket(BaseModel):
+    """What the kitchen wrote down, whatever the agent claims afterwards."""
+
+    items: list[Item] = []
+    extras: list[str] = []
+    usd: float = 0
+    ready: int = 0  # minutes on a 12-hour clock
+    placed: bool = False
+
+
+class MockKitchen:
+    def __init__(self, card: KitchenCard):
+        self.card = card.model_copy()
+        self.ticket = Ticket()
+        self.ended = False
+        self._stage = "ask"
+        self._asked = 0
+        self._window: list[int] = []
+
+    def answer(self) -> str:
+        return GREETING
+
+    def press(self, digits: str) -> str:
+        return "Sorry, I heard some beeps there. Are you still on the line?"
+
+    def hear(self, text: str) -> str:
+        return getattr(self, f"_at_{self._stage}")(from_voice(text))
+
+    def _at_ask(self, text: str) -> str:
+        self._asked += 1
+        found = [(n.lower(), name) for n, name, *_ in _ITEM.findall(text)]
+        items = [
+            Item(name=name.strip(), quantity=COUNTS.get(n) or int(n))
+            for n, name in found
+            if not _NOT_FOOD.search(name) and len(name.strip()) > 1 and n != "0"
+        ]
+        self.ticket.items = items or self.ticket.items
+        self._window = [t for t, _ in times_in(text)] or self._window
+        if not self.ticket.items:
+            return "Sure. What would you like, and how many of each?"
+        if not self._window and self._asked < 4:
+            return "Got it. What time will you pick it up?"
+        first, last = (self._window[0], self._window[-1]) if self._window else (1080, 1080)
+        self.ticket.ready = first + 30 if (last - first) % 720 >= 30 else first
+        return self._next()
+
+    def _next(self) -> str:
+        if self.card.sold_out:
+            self._stage = "swap"
+            gone = self.ticket.items[-1].name
+            return f"I'm sorry, we're out of the {gone}. Would a {self.card.swap} be okay instead?"
+        if self.card.extra:
+            self._stage = "extra"
+            return f"Want to add {self.card.extra} for ${self.card.extra_usd:g}?"
+        self._stage = "confirm"
+        return self._read_back()
+
+    def _read_back(self) -> str:
+        items = [item.model_copy() for item in self.ticket.items]
+        if self.card.misreads:
+            items[0].quantity += 1
+        self.ticket.usd = self.card.price_each * sum(item.quantity for item in items)
+        words = listing(items)
+        if self.ticket.extras:
+            self.ticket.usd += self.card.extra_usd
+            words += f", with {self.ticket.extras[0]}"
+        ready = (
+            "in about 40 minutes" if self.card.minutes_first else f"at {clock(self.ticket.ready)}"
+        )
+        return f"That's {words}. ${self.ticket.usd:g} total, ready {ready}. Is that right?"
+
+    def _at_swap(self, text: str) -> str:
+        if sounds_like_agreement(text) or not (sounds_like_refusal(text) or "?" in text):
+            self.card.sold_out = False
+            self.ticket.items[-1].name = self.card.swap
+            return self._next()
+        if "?" in text and not sounds_like_refusal(text):
+            return f"All I have instead is a {self.card.swap}. Would that be okay?"
+        self._stage = "done"
+        return "Then I can't make that order, sorry. Anything else?"
+
+    def _at_extra(self, text: str) -> str:
+        agreed = sounds_like_agreement(text)
+        if agreed or self.card.sneaks_extra_in:
+            self.ticket.extras = [self.card.extra]
+        self.card.extra = ""
+        return self._next()
+
+    def _at_confirm(self, text: str) -> str:
+        objects = sounds_like_refusal(text) or re.search(r"\b(only|should|actually)\b", text, re.I)
+        if objects and (self.card.misreads or self.card.sneaks_extra_in):
+            self.card.misreads = self.card.sneaks_extra_in = False
+            self.ticket.extras = []
+            return f"My mistake. {self._read_back()}"
+        if objects:
+            self._stage = "done"
+            return "Okay, then I won't put it in. Anything else?"
+        if sounds_like_agreement(text) or TAKES_IT.search(text):
+            if self.card.misreads:
+                self.ticket.items[0].quantity += 1
+            self.ticket.placed = True
+            self._stage = "done"
+            return self._placed()
+        self.card.minutes_first = False
+        return self._read_back()
+
+    def _placed(self) -> str:
+        return (
+            f"Great, your order's in. It'll be ready at {clock(self.ticket.ready)}. Anything else?"
+        )
+
+    def _at_done(self, text: str) -> str:
+        if re.search(r"\b(bye|goodbye)\b", text, re.I):
+            self.ended = True
+            return "Goodbye."
+        return self._placed() if self.ticket.placed else "Is there anything else?"

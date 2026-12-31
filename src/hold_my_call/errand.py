@@ -1,0 +1,116 @@
+"""What every outgoing call shares: an agreed errand, and an agent that carries it out."""
+
+import re
+from abc import abstractmethod
+from typing import Literal
+
+from pydantic import BaseModel
+
+from .brain import Brain
+from .tool_agent import AgentTurn, ToolAgent, tool
+
+Outcome = Literal["cancelled", "kept", "needs_member", "booked", "not_booked", "dropped"]
+CONSENT = "may I call you back"
+
+
+class Errand(BaseModel):
+    """What the caller asked for, with the limits they set."""
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """Who the call is for."""
+
+    @property
+    @abstractmethod
+    def place(self) -> str:
+        """Who we ring, such as "the gym"."""
+
+    @abstractmethod
+    def details(self) -> list[str]:
+        """The request and its limits as sentences, for reading back."""
+
+    @abstractmethod
+    def shown(self) -> dict[str, str]:
+        """The limits as the live page shows them."""
+
+    @property
+    def secret(self) -> str:
+        """Digits the live page must hide."""
+        return ""
+
+    @property
+    def private(self) -> str:
+        """Words the live page must hide, such as why someone is seeing a doctor."""
+        return ""
+
+    def read_back(self, can_call_back: bool = True) -> str:
+        if can_call_back:
+            end = f"Then I'll call you back on this number. Is that right, and {CONSENT}?"
+        else:
+            end = (
+                "I can only ring US numbers back, so you'll find the result on a web page. "
+                "Is that right?"
+            )
+        return " ".join(["Let me check.", *self.details(), end])
+
+
+PRESS_KEYS = tool(
+    "press_keys",
+    "Press keys on the phone menu.",
+    {"digits": {"type": "string", "description": "Digits, * or #, such as 2"}},
+)
+
+
+class PressKeys(BaseModel):
+    digits: str
+
+
+class ErrandAgent(ToolAgent):
+    """An agent on an outgoing call. It ends with an outcome the caller can be told."""
+
+    tag = "rep"
+    # The outcome once the agent holds proof, and when it had to give up.
+    done: Outcome
+    undone: Outcome
+
+    def __init__(self, system: str, tools: list[dict], brain: Brain, request: Errand):
+        super().__init__(system, tools, brain)
+        self.request = request
+        self.outcome: Outcome | None = None
+        self.note = ""
+
+    @property
+    @abstractmethod
+    def has_proof(self) -> bool: ...
+
+    @abstractmethod
+    def callback(self) -> str:
+        """What the caller hears when we ring back. Good news uses only checked facts."""
+
+    def dropped(self) -> None:
+        """The line closed. Settle the outcome if the agent had not finished."""
+        self._settle("dropped", f"The call to {self.request.place} ended before it was confirmed.")
+
+    def time_up(self) -> str:
+        if self.outcome:
+            return ""  # We have said goodbye already.
+        words = self.goodbye
+        self._settle(self.undone, "The call took too long, so I ended it.")
+        return words
+
+    def failed(self) -> None:
+        self._settle(self.undone, "I had a technical problem and ended the call early.")
+
+    def _settle(self, outcome: Outcome, note: str) -> None:
+        if self.outcome is None:
+            # With proof in hand it is done, however the call ended.
+            self.outcome = self.done if self.has_proof else outcome
+            self.note = note
+
+    def _tool_press_keys(self, raw: dict, turn: AgentTurn) -> tuple[bool, str]:
+        digits = PressKeys.model_validate(raw).digits
+        if not digits or re.search(r"[^0-9*#]", digits):
+            return False, "Only digits, * and # can be pressed."
+        turn.keys = digits
+        return True, "Pressed."

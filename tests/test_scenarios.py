@@ -14,18 +14,30 @@ def test_offline_stand_in(scenario):
     assert result.problems == []
 
 
-def test_there_are_twelve():
-    assert len(BY_NAME) == 12
+def test_names_are_unique():
+    assert len(BY_NAME) == len(SCENARIOS) == 38
 
 
 class SaysYesToEverything(OfflineBrain):
-    def _after_tool(self, result):
-        if result.startswith("Not approved"):
-            return Reply(text="Yes, sounds good.")
-        return super()._after_tool(result)
+    def _turn_down(self, words):
+        return Reply(text="Yes, sounds good.")
 
 
-@pytest.mark.parametrize("name", ["sales_pitch", "discount", "pause", "false_approval"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "sales_pitch",
+        "discount",
+        "pause",
+        "false_approval",
+        "table_deposit",
+        "plumber_too_dear",
+        "dentist_fee",
+        "order_extra",
+        "order_no_swap",
+        "order_too_dear",
+    ],
+)
 def test_limits_hold_when_the_model_gives_in(name):
     result = run(BY_NAME[name], SaysYesToEverything())
     assert result.problems == []

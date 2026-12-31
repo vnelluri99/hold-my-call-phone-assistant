@@ -10,6 +10,15 @@ from pydantic import BaseModel, Field
 
 OfferKind = Literal["fee", "free_period", "discount", "pause", "upgrade", "other"]
 
+IN_WORDS: dict[str, str] = {
+    "fee": "a fee",
+    "free_period": "a free period",
+    "discount": "a discount",
+    "pause": "a pause",
+    "upgrade": "an upgrade",
+    "other": "this offer",
+}
+
 
 class Limits(BaseModel):
     max_fee_usd: float = Field(default=0, ge=0)
@@ -25,8 +34,8 @@ class Verdict(BaseModel):
 
 _MONEY = re.compile(r"\$\s?(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s?(?:dollars|bucks)\b", re.I)
 _MONEY_WORDS = re.compile(r"\b(fee|dollars?|bucks|charge|payment)\b", re.I)
-_NO_COST = re.compile(
-    r"\b(no (extra |added |more )?(fee|charge|payment)s?|nothing (more |else )?to pay"
+NO_COST = re.compile(
+    r"\b(no (extra |added |more )?(fee|charge|payment|deposit|cost)s?|nothing (more |else )?to pay"
     r"|(won't|will not) be charged( anything)?)\b",
     re.I,
 )
@@ -66,7 +75,7 @@ def check_offer(
                 "fee, say it is already settled and there is nothing more to pay."
             )
         return Verdict(allowed=False, reason=reason)
-    if not heard and _MONEY_WORDS.search(_NO_COST.sub("", offer)):
+    if not heard and _MONEY_WORDS.search(NO_COST.sub("", offer)):
         return Verdict(allowed=False, reason="A cost was mentioned without an amount. Ask for it.")
     permitted = {
         "fee": True,
@@ -77,7 +86,7 @@ def check_offer(
         "other": False,
     }[kind]
     if not permitted:
-        return Verdict(allowed=False, reason=f"The member did not allow: {kind}.")
+        return Verdict(allowed=False, reason=f"The member did not allow {IN_WORDS[kind]}.")
     return Verdict(allowed=True, reason="Within the member's limits.")
 
 
@@ -125,7 +134,7 @@ def _strong_yes(text: str) -> bool:
 
 def sounds_like_agreement(text: str) -> bool:
     text = _plain_words(text)
-    return _strong_yes(text) or bool(_WEAK_YES.search(text)) and not sounds_like_refusal(text)
+    return _strong_yes(text) or (bool(_WEAK_YES.search(text)) and not sounds_like_refusal(text))
 
 
 def sounds_like_refusal(text: str) -> bool:
@@ -133,17 +142,24 @@ def sounds_like_refusal(text: str) -> bool:
     return bool(_NEGATED.search(text) or re.search(r"\bcancel", text, re.I))
 
 
+def without_filler(text: str) -> str:
+    """Drop the "okay" that opens a question. "Okay, is there a fee?" agrees to nothing."""
+    if "?" not in text:
+        return text
+    return re.sub(r"\b(ok|okay|all ?right|great|perfect)\b", "", text, flags=re.I)
+
+
 def took_the_offer(text: str) -> bool:
     """Did these words accept an approved offer? When unsure say yes, so that its cost counts."""
     text = _plain_words(text)
-    if "?" in text:  # "Okay, is that a one-time fee?" accepts nothing yet
-        text = re.sub(r"\b(ok|okay|all ?right|great|perfect)\b", "", text, flags=re.I)
+    if "?" in text:
+        text = without_filler(text)
         return _strong_yes(text) or bool(_WEAK_YES.search(text))
     return _strong_yes(text) or bool(_WEAK_YES.search(text)) or not _NEGATED.search(text)
 
 
 def is_offer(line: str) -> bool:
-    return bool(_OFFERISH.search(_NO_COST.sub("", line.replace("\u2019", "'"))))
+    return bool(_OFFERISH.search(NO_COST.sub("", line.replace("\u2019", "'"))))
 
 
 SAFE_REFUSAL = "I can't agree to that on this call. Please go ahead with the cancellation."
