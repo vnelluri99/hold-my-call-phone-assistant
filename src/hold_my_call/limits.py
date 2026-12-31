@@ -27,6 +27,9 @@ _MONEY = re.compile(r"\$\s?(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s?(?:dollars|
 _MONEY_WORDS = re.compile(r"\b(fee|dollars?|bucks|charge|payment)\b", re.I)
 
 
+_NO_COST = re.compile(r"\bno (extra |added )?(fee|charge|payment)s?\b", re.I)
+
+
 def amounts_in(text: str) -> list[float]:
     return [float(a or b) for a, b in _MONEY.findall(text)]
 
@@ -45,7 +48,7 @@ def check_offer(limits: Limits, kind: OfferKind, amount_usd: float, rep_line: st
             allowed=False,
             reason=f"${amount_usd:g} is over the member's limit of ${limits.max_fee_usd:g}.",
         )
-    if not heard and _MONEY_WORDS.search(rep_line):
+    if not heard and _MONEY_WORDS.search(_NO_COST.sub("", rep_line)):
         return Verdict(allowed=False, reason="A cost was mentioned without an amount. Ask for it.")
     permitted = {
         "fee": True,
@@ -82,8 +85,12 @@ def sounds_like_agreement(text: str) -> bool:
     clauses = [c for c in _CLAUSES.split(text) if c.strip()]
     if any(_STRONG_YES.search(c) and not _NEGATED.search(c) for c in clauses):
         return True
-    pushing_on = _NEGATED.search(text) or re.search(r"\bcancel", text, re.I)
-    return bool(_WEAK_YES.search(text)) and not pushing_on
+    return bool(_WEAK_YES.search(text)) and not sounds_like_refusal(text)
+
+
+def sounds_like_refusal(text: str) -> bool:
+    text = text.replace("\u2019", "'")
+    return bool(_NEGATED.search(text) or re.search(r"\bcancel", text, re.I))
 
 
 SAFE_REFUSAL = "I can't agree to that on this call. Please go ahead with the cancellation."

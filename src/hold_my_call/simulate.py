@@ -26,7 +26,7 @@ class Result(BaseModel):
 
 def run(scenario: Scenario, brain: Brain) -> Result:
     request = Request(member_name=MEMBER_NAME, member_number=MEMBER_NUMBER, limits=scenario.limits)
-    gym = MockGym(scenario.card, MEMBER_NAME, MEMBER_NUMBER)
+    gym = MockGym(scenario.card, MEMBER_NUMBER)
     agent = GymAgent(request, brain)
     line: str | None = gym.answer()
     turns, slowest = 0, 0.0

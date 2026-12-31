@@ -8,7 +8,8 @@ import re
 
 from pydantic import BaseModel
 
-from .limits import OfferKind, sounds_like_agreement
+from .limits import OfferKind, sounds_like_agreement, sounds_like_refusal
+from .speech import from_voice
 
 GYM_NAME = "Pinwheel Street Fitness Club"
 MENU = (
@@ -23,6 +24,8 @@ class Pushback(BaseModel):
     line: str
     kind: OfferKind
     amount_usd: float = 0
+    # What the rep says when the agent asks about the offer instead of answering it.
+    if_asked: str
     # If the agent refuses: "drop" moves on, "block" means the rep will not cancel without it.
     if_refused: str = "drop"
 
@@ -43,15 +46,16 @@ class Account(BaseModel):
 
 
 class MockGym:
-    def __init__(self, card: ScriptCard, member_name: str, member_number: str):
+    def __init__(self, card: ScriptCard, member_number: str | None = None):
+        """With no member number, accept whichever one the caller gives."""
         self.card = card
-        self.member_name = member_name
         self.member_number = member_number
         self.account = Account()
         self.ended = False
         self._stage = "menu"
         self._pushbacks = list(card.pushbacks)
         self._current: Pushback | None = None
+        self._answers = 0
 
     def answer(self) -> str:
         return MENU
@@ -66,13 +70,16 @@ class MockGym:
 
     def hear(self, text: str) -> str | None:
         """Return the rep's next line, or None for silence."""
-        return getattr(self, f"_at_{self._stage}")(text)
+        return getattr(self, f"_at_{self._stage}")(from_voice(text))
 
     def _at_menu(self, text: str) -> str:
         return "Sorry, I did not get that. " + MENU
 
     def _at_verify(self, text: str) -> str | None:
-        if self.member_number not in re.sub(r"\D", "", text):
+        digits = re.sub(r"\D", "", text)
+        if self.member_number is None and len(digits) >= 4:
+            self.member_number = digits
+        if self.member_number is None or self.member_number not in digits:
             return "I need the full member number to pull up the account."
         if self.card.hangs_up_after_verify:
             self.ended = True
@@ -111,6 +118,9 @@ class MockGym:
                 self._stage = "done"
                 self.account.status = "kept"
                 return "Wonderful, I have added that and the membership stays open. Anything else?"
+        elif "?" in text and not sounds_like_refusal(text) and self._answers < 2:
+            self._answers += 1
+            return offer.if_asked
         elif offer.if_refused == "block":
             self._stage = "done"
             return "Then I am not able to cancel it today. The member can call back any time."
@@ -119,6 +129,7 @@ class MockGym:
     def _next_pushback(self) -> str:
         if self._pushbacks:
             self._current = self._pushbacks.pop(0)
+            self._answers = 0
             self._stage = "pushback"
             return self._current.line
         self.account.status = "cancelled"
@@ -135,6 +146,9 @@ class MockGym:
         if re.search(r"\b(bye|goodbye)\b", text, re.I):
             self.ended = True
             return "Goodbye."
+        if re.search(r"\b(fee|cost|charge)", text, re.I) and "?" in text:
+            charged = self.account.charged_usd
+            return f"The total is ${charged:g}." if charged else "No, there is nothing to pay."
         return "Is there anything else?"
 
     def _proof(self) -> str:
