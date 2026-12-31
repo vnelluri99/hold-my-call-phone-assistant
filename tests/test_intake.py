@@ -27,7 +27,7 @@ def intake(*replies, problem=None):
             raise CannotCall(problem)
         return "123456"
 
-    return IntakeAgent(RecordedBrain(list(replies)), start), started
+    return IntakeAgent(RecordedBrain(list(replies)), start, "calls dot test"), started
 
 
 def test_reads_back_then_starts_on_a_yes():
@@ -36,7 +36,7 @@ def test_reads_back_then_starts_on_a_yes():
     assert "Robin Vale" in speech and "not pay any fee" in speech and "call you back" in speech
     assert started == []
     turn = agent.on_line("Yes, that's right.")
-    assert turn.hang_up and "123456" in turn.speech
+    assert turn.hang_up and "go to calls dot test and enter 123456" in turn.speech
     assert started[0].member_number == "44172093"
 
 

@@ -170,7 +170,7 @@ def code_in(words):
 def test_three_calls_end_to_end(world):
     twilio, phone, _ = world
     words = ask_for_a_cancellation(twilio)
-    assert "calling the gym now" in words
+    assert "calling the gym now" in words and "go to agent dot example dot test" in words
     live = f"/live/{code_in(words)}"
     assert twilio.http.get(live).json()["stage"] == "ringing"
 
@@ -195,9 +195,35 @@ def test_three_calls_end_to_end(world):
     assert CALLER[2:] not in shown
 
 
+def voices(twiml):
+    return {node.get("voice") for node in ET.fromstring(twiml.text).iter() if node.get("voice")}
+
+
+def test_agent_keeps_one_voice_and_the_gym_has_another(world):
+    twilio, phone, _ = world
+    intake = voices(twilio.post("/voice/incoming", From=CALLER))
+    gym = voices(twilio.post("/voice/gym", From=AGENT))
+    ask_for_a_cancellation(twilio)
+    _, path, status = phone.dialed.get(timeout=5)
+    gym_call = voices(twilio.post(path))
+    twilio.post(status, CallStatus="no-answer")
+    callback = voices(twilio.post(phone.dialed.get(timeout=5)[1]))
+    assert len(intake) == 1 and gym_call == intake and gym.isdisjoint(intake)
+    assert callback == {f"Google.{voice}" for voice in intake}
+
+
+def test_twilio_decides_when_a_turn_ends(world):
+    twilio, _, _ = world
+    relay = ET.fromstring(twilio.post("/voice/incoming", From=CALLER).text)[0][0]
+    assert relay.get("ttsProvider") == "Google"
+    assert (relay.get("turnDetection"), relay.get("speechTimeout")) == ("true", "2000")
+    assert Timing(turn_detection=False).for_twilio() == {"speechTimeout": "600"}
+
+
 def test_live_codes_cannot_be_guessed_quickly(world):
     twilio, _, _ = world
-    page = twilio.http.get("/live")
+    page = twilio.http.get("/")
+    assert twilio.http.get("/live").text == page.text
     assert "six-digit code" in page.text and "connect-src 'self'" in str(page.headers)
     answers = [twilio.http.get(f"/live/{n:06}").status_code for n in range(31)]
     assert answers == [404] * 30 + [429]

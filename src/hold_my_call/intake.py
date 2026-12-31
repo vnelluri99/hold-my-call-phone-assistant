@@ -96,10 +96,14 @@ class IntakeAgent(ToolAgent):
     tag = "caller"
     goodbye = "I'm sorry, I'm having a technical problem. No call was made. Please try again later."
 
-    def __init__(self, brain: Brain, start: Callable[[Request], str]):
-        """`start` places the gym call and returns the code for the live page."""
+    def __init__(self, brain: Brain, start: Callable[[Request], str], live_page: str):
+        """`start` places the gym call and returns the code for the live page.
+
+        `live_page` is that page's address, worded for speech.
+        """
         super().__init__(SYSTEM, TOOLS, brain)
         self._start = start
+        self._live_page = live_page
         self._proposed: Request | None = None
         self._silences = 0
 
@@ -117,8 +121,9 @@ class IntakeAgent(ToolAgent):
             except CannotCall as problem:
                 return self._say(f"{problem} Goodbye.", say, hang_up=True)
             return self._say(
-                "Thank you. I'm calling the gym now. To follow that call, open the live page and "
-                f"enter {code}. Again, that's {code}. I'll ring you back shortly. Goodbye.",
+                "Thank you. I'm calling the gym now, and I'll ring you back shortly. "
+                f"To follow that call, go to {self._live_page} and enter {code}. "
+                f"Again, that's {code}. Goodbye.",
                 say,
                 hang_up=True,
             )

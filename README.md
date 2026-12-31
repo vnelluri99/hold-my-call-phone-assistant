@@ -1,7 +1,8 @@
 # Hold My Call
 
-A phone agent that makes the annoying call for you. Tell it "cancel my gym membership" and it phones
-the gym, gets through the menu and the sales pitch, then calls you back with the result.
+A phone agent for people who find phone calls hard, for example because of phone anxiety or a speech
+difficulty. Tell it "cancel my gym membership" and it phones the gym, gets through the menu and the
+sales pitch, then calls you back with the result. You set the limits, and code holds it to them.
 
 **Status:** the text version works. The phone version is written and tested against a stand-in for
 Twilio, but has not made a real call yet. No real business is ever called.
@@ -46,13 +47,15 @@ two US numbers: one for the agent and one for the mock gym.
    | `DAILY_CAP_USD` | Optional. No new calls once the day's estimate passes it. The default is 5. |
    | `MAX_CALLS_PER_PERSON` | Optional. Gym calls one caller can start in a day. The default is 3. |
    | `GYM_SITUATION` | Optional. Which script the rep follows. The default is `sales_pitch`. |
+   | `AGENT_VOICE`, `GYM_VOICE` | Optional. [Google voices](https://www.twilio.com/docs/voice/twiml/say/text-speech), such as `en-US-Chirp3-HD-Aoede`. |
+   | `TURN_DETECTION` | Optional. `0` goes back to a fixed wait after each line, to compare on a real call. |
 
 3. In the Twilio Console, set each number's "A call comes in" webhook, using POST:
    - Agent number: `https://PUBLIC_HOST/voice/incoming`
    - Gym number: `https://PUBLIC_HOST/voice/gym`
 4. Run `uv run hold-my-call serve` and call the agent number.
-5. To follow the gym call as text, open `https://PUBLIC_HOST/live` and enter the six-digit code the
-   agent reads out. The page hides phone numbers and most of the member number. A code works for a
+5. To follow the gym call as text, open `https://PUBLIC_HOST` and enter the six-digit code the agent
+   reads out. The page hides phone numbers and most of the member number. A code works for a
    day, and anyone who has it can read that call.
 
 Each full run counts as $0.75 towards the daily cap, so the default allows 6 a day. Raise both limits

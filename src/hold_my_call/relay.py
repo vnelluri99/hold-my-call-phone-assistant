@@ -35,8 +35,13 @@ class Party(Protocol):
 
 @dataclass
 class Timing:
-    # Twilio waits this long after someone stops talking before it sends us their words.
-    # 600 ms is the shortest it accepts.
+    # Let Twilio judge from the voice whether someone has finished or is only pausing. It can then
+    # answer after 300 ms, and still wait for a caller who needs time.
+    # https://www.twilio.com/docs/voice/conversationrelay/turn-detection
+    turn_detection: bool = True
+    # When it cannot tell, it waits this long.
+    unsure_ms: int = 2000
+    # Without turn detection, it always waits this long. 600 ms is the shortest it accepts.
     speech_timeout_ms: int = 600
     # Extra wait on our side, in case more is coming. Every bit of it is dead air.
     quiet_s: float = 0.1
@@ -45,6 +50,11 @@ class Timing:
     silence_s: float = 9.0
     words_per_s: float = 2.5
     max_call_s: float = 300.0
+
+    def for_twilio(self) -> dict[str, str]:
+        if self.turn_detection:
+            return {"turnDetection": "true", "speechTimeout": str(self.unsure_ms)}
+        return {"speechTimeout": str(self.speech_timeout_ms)}
 
     def to_speak(self, text: str) -> float:
         """Twilio does not say when speech has finished, so estimate it."""

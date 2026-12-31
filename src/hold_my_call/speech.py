@@ -33,3 +33,8 @@ def from_voice(text: str) -> str:
         lambda m: "".join(_DIGIT[w] for w in re.findall(r"[a-z]+", m.group().lower())), text
     )
     return _SPACED_DIGITS.sub(lambda m: re.sub(r"\D", "", m.group()), text)
+
+
+def spoken_address(host: str) -> str:
+    """A web address as a person would read it out."""
+    return host.replace(".", " dot ").replace("-", " dash ")

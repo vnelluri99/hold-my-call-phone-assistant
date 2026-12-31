@@ -22,7 +22,7 @@ from .intake import GREETING, IntakeAgent
 from .live import LIVE_PAGE, PAGE_HEADERS, GuessLimit, live_view
 from .relay import AgentParty, GymParty, Timing, receive_setup, run_call
 from .scenarios import SCENARIOS
-from .speech import for_voice
+from .speech import for_voice, spoken_address
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +40,9 @@ class Settings:
     max_calls_per_person: int = 3
     model: str = "claude-opus-5-6"
     situation: str = "sales_pitch"
+    # Google voices. The agent has one voice on all its calls, and the gym has another.
+    agent_voice: str = "en-US-Chirp3-HD-Aoede"
+    gym_voice: str = "en-US-Chirp3-HD-Charon"
     timing: Timing = field(default_factory=Timing)
 
     @classmethod
@@ -60,6 +63,9 @@ class Settings:
             max_calls_per_person=int(os.environ.get("MAX_CALLS_PER_PERSON", "3")),
             model=os.environ.get("CLAUDE_MODEL", "claude-opus-5-6"),
             situation=os.environ.get("GYM_SITUATION", "sales_pitch"),
+            agent_voice=os.environ.get("AGENT_VOICE", cls.agent_voice),
+            gym_voice=os.environ.get("GYM_VOICE", cls.gym_voice),
+            timing=Timing(turn_detection=os.environ.get("TURN_DETECTION", "1") != "0"),
         )
 
 
@@ -118,12 +124,16 @@ def create_app(
         await ws.accept()
         return await receive_setup(ws)
 
-    def relay(path: str, greeting: str | None = None, job: Job | None = None, **options):
+    def relay(
+        path: str, voice: str, greeting: str | None = None, job: Job | None = None, **options
+    ) -> Response:
         connect = Connect()
         element = connect.conversation_relay(
             url=f"wss://{settings.public_host}{path}",
             welcome_greeting=greeting,
-            speechTimeout=str(settings.timing.speech_timeout_ms),
+            tts_provider="Google",
+            voice=voice,
+            **settings.timing.for_twilio(),
             **options,
         )
         if job:
@@ -131,6 +141,10 @@ def create_app(
         response = VoiceResponse()
         response.append(connect)
         return xml(response)
+
+    def say(response: VoiceResponse, words: str) -> None:
+        # <Say> wants the provider in front of the voice name. Conversation Relay does not.
+        response.say(words, voice=f"Google.{settings.agent_voice}")
 
     def xml(response: VoiceResponse) -> Response:
         return Response(str(response), media_type="text/xml")
@@ -143,9 +157,9 @@ def create_app(
     def incoming(form: Form) -> Response:
         if not is_us_number(form.get("From", "")):
             response = VoiceResponse()
-            response.say("Sorry, this demo only works from US phone numbers. Goodbye.")
+            say(response, "Sorry, this demo only works from US phone numbers. Goodbye.")
             return xml(response)
-        return relay("/ws/intake", GREETING)
+        return relay("/ws/intake", settings.agent_voice, GREETING)
 
     @app.post("/voice/gym")
     def gym(form: Form) -> Response:
@@ -153,20 +167,20 @@ def create_app(
             response = VoiceResponse()
             response.reject()  # Only our own agent may ring the mock gym. Rejecting is free.
             return xml(response)
-        return relay("/ws/gym", MENU, dtmf_detection=True)
+        return relay("/ws/gym", settings.gym_voice, MENU, dtmf_detection=True)
 
     @app.post("/voice/gym-call/{job_id}")
     def gym_call(job_id: str, form: Form) -> Response:
-        return relay("/ws/gym-call", job=find(job_id))
+        return relay("/ws/gym-call", settings.agent_voice, job=find(job_id))
 
     @app.post("/voice/callback/{job_id}")
     def callback(job_id: str, form: Form) -> Response:
         message = for_voice(find(job_id).callback)
         response = VoiceResponse()
         response.pause(length=1)
-        response.say(f"This is Hold My Call, your AI assistant. {message}")
+        say(response, f"This is Hold My Call, your AI assistant. {message}")
         response.pause(length=1)
-        response.say(f"Once more. {message} Goodbye.")
+        say(response, f"Once more. {message} Goodbye.")
         return xml(response)
 
     @app.post("/voice/gym-status/{job_id}")
@@ -183,6 +197,7 @@ def create_app(
             log.warning("Callback to %s: %s", mask(find(job_id).caller), form["CallStatus"])
         return Response(status_code=204)
 
+    @app.get("/")  # short enough to say on the phone
     @app.get("/live")
     def live_page() -> Response:
         return Response(LIVE_PAGE, media_type="text/html", headers=PAGE_HEADERS)
@@ -202,7 +217,11 @@ def create_app(
         if (setup := await accept(ws)) is None:
             return
         caller = setup["from"]
-        agent = IntakeAgent(new_brain(), lambda request: switchboard.start(caller, request))
+        agent = IntakeAgent(
+            new_brain(),
+            lambda request: switchboard.start(caller, request),
+            spoken_address(settings.public_host),
+        )
         await run_call(ws, AgentParty(agent), settings.timing, GREETING)
 
     @app.websocket("/ws/gym")
