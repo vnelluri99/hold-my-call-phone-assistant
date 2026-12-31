@@ -1,0 +1,215 @@
+"""Full phone flow against a stand-in for Twilio. No network, keys or cost."""
+
+import json
+import queue
+import threading
+import time
+import xml.etree.ElementTree as ET
+
+import httpx
+import pytest
+import uvicorn
+from test_intake import DETAILS, proposal
+from twilio.request_validator import RequestValidator
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.sync.client import connect
+
+from hold_my_call.brain import RecordedBrain
+from hold_my_call.calls import PhoneError, Switchboard
+from hold_my_call.dialing import DialPolicy
+from hold_my_call.offline import OfflineBrain
+from hold_my_call.relay import Timing
+from hold_my_call.server import Settings, create_app
+
+HOST, TOKEN = "agent.example.test", "test-token"
+AGENT, GYM, CALLER = "+15125550100", "+15125550101", "+12145550123"
+
+
+class FakePhone:
+    def __init__(self):
+        self.dialed = queue.Queue()
+        self.broken = False
+
+    def dial(self, to, path, status_path):
+        if self.broken:
+            raise PhoneError("no route")
+        self.dialed.put((to, path, status_path))
+
+
+class Line:
+    """One side of a call: the WebSocket Twilio opens to our server."""
+
+    def __init__(self, ws):
+        self.ws = ws
+
+    def send(self, message):
+        self.ws.send(json.dumps(message))
+
+    def receive(self):
+        return json.loads(self.ws.recv(timeout=10))
+
+    def close(self):
+        self.ws.close()
+
+
+class Twilio:
+    """Signs requests the way Twilio does and joins two WebSockets into one phone call."""
+
+    def __init__(self, port):
+        self.port = port
+        self.http = httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False)
+        self.sign = RequestValidator(TOKEN).compute_signature
+
+    def post(self, path, **form):
+        signature = self.sign(f"https://{HOST}{path}", form)
+        return self.http.post(path, data=form, headers={"X-Twilio-Signature": signature})
+
+    def connect(self, twiml, sender):
+        relay = ET.fromstring(twiml.text).find("Connect/ConversationRelay")
+        path = relay.get("url").removeprefix(f"wss://{HOST}")
+        signature = self.sign(relay.get("url"), {})
+        line = self.open(path, signature)
+        params = {p.get("name"): p.get("value") for p in relay.findall("Parameter")}
+        line.send({"type": "setup", "from": sender, "customParameters": params})
+        return line, relay.get("welcomeGreeting")
+
+    def open(self, path, signature=""):
+        headers = {"X-Twilio-Signature": signature}
+        url = f"ws://127.0.0.1:{self.port}{path}"
+        return Line(connect(url, additional_headers=headers, proxy=None, legacy=True))
+
+    def bridge(self, agent_ws, gym_ws, gym_greeting):
+        """Carry speech and key presses both ways until someone hangs up."""
+        said = []
+        ended = threading.Event()
+
+        def carry(source, target):
+            while True:
+                try:
+                    message = source.receive()
+                    if message["type"] == "text":
+                        said.append(message["token"])
+                        target.send(prompt(message["token"]))
+                    elif message["type"] == "sendDigits":
+                        for digit in message["digits"]:
+                            target.send({"type": "dtmf", "digit": digit})
+                    elif message["type"] == "end":
+                        break
+                except ConnectionClosed:
+                    break
+            ended.set()
+
+        # A menu reaches the other side as several sentences.
+        for sentence in gym_greeting.split(". "):
+            agent_ws.send(prompt(sentence))
+        for pair in [(agent_ws, gym_ws), (gym_ws, agent_ws)]:
+            threading.Thread(target=carry, args=pair, daemon=True).start()
+        assert ended.wait(10), said
+        # When one side hangs up, Twilio closes both.
+        agent_ws.close()
+        gym_ws.close()
+        return said
+
+
+def prompt(text):
+    return {"type": "prompt", "voicePrompt": text, "lang": "en-US", "last": True}
+
+
+@pytest.fixture
+def world():
+    phone = FakePhone()
+    settings = Settings(
+        public_host=HOST,
+        account_sid="AC0",
+        auth_token=TOKEN,
+        agent_number=AGENT,
+        gym_number=GYM,
+        timing=Timing(quiet_s=0.05, silence_s=2, words_per_s=100000),
+    )
+    switchboard = Switchboard(phone, DialPolicy(GYM))
+    brains = iter([RecordedBrain([proposal()]), OfflineBrain()])
+    app = create_app(settings, switchboard, lambda: next(brains))
+    server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    yield Twilio(port), phone, switchboard
+    server.should_exit = True
+    thread.join(10)
+    assert not thread.is_alive()
+
+
+def ask_for_a_cancellation(twilio):
+    twiml = twilio.post("/voice/incoming", From=CALLER, To=AGENT)
+    ws, greeting = twilio.connect(twiml, CALLER)
+    assert "AI assistant" in greeting
+    ws.send(prompt(DETAILS))
+    assert "may I call you back" in ws.receive()["token"]
+    ws.send(prompt("Yes, that's right."))
+    words = ws.receive()["token"]
+    assert ws.receive() == {"type": "end"}
+    ws.close()
+    return words
+
+
+def test_three_calls_end_to_end(world):
+    twilio, phone, _ = world
+    assert "calling the gym now" in ask_for_a_cancellation(twilio)
+
+    to, path, _ = phone.dialed.get(timeout=5)
+    assert to == GYM
+    agent_ws, _ = twilio.connect(twilio.post(path, CallStatus="in-progress"), AGENT)
+    gym_ws, menu = twilio.connect(twilio.post("/voice/gym", From=AGENT, To=GYM), AGENT)
+    said = twilio.bridge(agent_ws, gym_ws, menu)
+    assert any("$49 exit fee" in line for line in said)
+
+    to, path, _ = phone.dialed.get(timeout=5)
+    assert to == CALLER
+    spoken = twilio.post(path, CallStatus="in-progress").text
+    assert "membership is cancelled" in spoken and "PW-5 8 2 1 3" in spoken
+    assert phone.dialed.empty()
+
+
+def test_gym_never_answers(world):
+    twilio, phone, _ = world
+    ask_for_a_cancellation(twilio)
+    _, _, status = phone.dialed.get(timeout=5)
+    for _ in range(2):  # Twilio may repeat itself; the member must get one callback
+        assert twilio.post(status, CallStatus="no-answer").status_code == 204
+    to, path, _ = phone.dialed.get(timeout=5)
+    assert to == CALLER
+    assert "did not pick up" in twilio.post(path).text
+    assert phone.dialed.empty()
+
+
+def test_line_drops_during_the_gym_call(world):
+    twilio, phone, _ = world
+    ask_for_a_cancellation(twilio)
+    _, path, _ = phone.dialed.get(timeout=5)
+    ws, _ = twilio.connect(twilio.post(path), AGENT)
+    ws.close()
+    _, path, _ = phone.dialed.get(timeout=5)
+    assert "could not confirm" in twilio.post(path).text
+
+
+def test_dial_failure_is_told_to_the_caller(world):
+    twilio, phone, _ = world
+    phone.broken = True
+    assert "could not get through" in ask_for_a_cancellation(twilio)
+
+
+def test_unsigned_requests_are_refused(world):
+    twilio, phone, _ = world
+    assert twilio.http.post("/voice/incoming", data={"From": CALLER}).status_code == 403
+    for path in ["/ws/intake", "/ws/gym", "/ws/gym-call"]:
+        with pytest.raises(InvalidStatus):
+            twilio.open(path)
+
+
+def test_strangers_and_foreign_numbers(world):
+    twilio, _, _ = world
+    assert "<Reject" in twilio.post("/voice/gym", From=CALLER).text
+    assert "only works from US" in twilio.post("/voice/incoming", From="+442071234567").text
+    assert twilio.post("/voice/callback/unknown").status_code == 404

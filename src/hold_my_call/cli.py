@@ -4,12 +4,14 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import uvicorn
+
 from .brain import ClaudeBrain
 from .offline import OfflineBrain
 from .scenarios import SCENARIOS
 from .simulate import Result, run
 
-LABELS = {"rep": "Gym", "agent": "Agent", "keys": "Keys", "check": "Check"}
+LABELS = {"rep": "Gym", "caller": "You", "agent": "Agent", "keys": "Keys", "check": "Check"}
 
 
 def main() -> None:
@@ -26,7 +28,13 @@ def main() -> None:
         command.add_argument("--effort", default="low")
         if name == "demo":
             command.add_argument("--situation", choices=names, default="sales_pitch")
+    serve = commands.add_parser("serve", help="answer phone calls through Twilio (costs money)")
+    serve.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
+
+    if args.command == "serve":
+        uvicorn.run("hold_my_call.server:app_from_env", factory=True, port=args.port)
+        return
 
     def brain():
         return ClaudeBrain(args.model, args.effort) if args.claude else OfflineBrain()

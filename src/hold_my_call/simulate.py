@@ -4,11 +4,12 @@ import time
 
 from pydantic import BaseModel
 
-from .agent import Event, GymAgent, Request, callback_message
+from .agent import GymAgent, Request, callback_message
 from .brain import Brain
 from .gym import Account, MockGym
 from .limits import Limits
 from .scenarios import MEMBER_NAME, MEMBER_NUMBER, Scenario
+from .tool_agent import Event
 
 MAX_TURNS = 20
 

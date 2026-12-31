@@ -90,3 +90,13 @@ def test_api_errors_keep_the_explanation():
     client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=refuse)))
     with pytest.raises(BrainError, match="data retention required"):
         ClaudeBrain(client=client).reply("", [], [])
+
+
+def test_proof_in_hand_survives_a_dropped_line():
+    a = agent(
+        Reply(tool_calls=[call("record_proof", confirmation_number="PW-1", end_date="May 1")]),
+        Reply(text="Thank you."),
+    )
+    a.on_line("Your confirmation number is PW-1, and the last day is May 1.")
+    a.dropped()
+    assert a.outcome == "cancelled"

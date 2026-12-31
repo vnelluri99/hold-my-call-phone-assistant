@@ -6,13 +6,24 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["anthropic>=2.25,<3", "pydantic>=2.9,<3"]
+dependencies = [
+    "anthropic>=2.25,<3",
+    "fastapi>=0.115",
+    "pydantic>=2.9,<3",
+    "python-multipart>=0.0.12",
+    "twilio>=9.14,<10",
+    "uvicorn[standard]>=0.30",
+]
 
 [project.scripts]
 hold-my-call = "hold_my_call.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=8",
+    "ruff>=0.8",
+]
 
 [build-system]
 requires = ["hatchling"]

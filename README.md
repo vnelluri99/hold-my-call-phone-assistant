@@ -3,8 +3,8 @@
 A phone agent that makes the annoying call for you. Tell it "cancel my gym membership" and it phones
 the gym, gets through the menu and the sales pitch, then calls you back with the result.
 
-**Status:** text version. The agent talks to a mock gym in text. Phone calls through Twilio come
-next. No real business is ever called.
+**Status:** the text version works. The phone version is written and tested against a stand-in for
+Twilio, but has not made a real call yet. No real business is ever called.
 
 ## Try it
 
@@ -29,6 +29,31 @@ uv run hold-my-call eval --claude
 Add `--model` or `--effort` to compare settings. Transcripts and reply times go to `reports/`.
 Claude Opus 5.6, the default, needs an account with 30-day data retention.
 
+## Run it on the phone
+
+This makes real calls and costs money: about $0.90 in Twilio charges per full run, plus Claude.
+You need a Twilio account with Conversation Relay turned on, which trial accounts do not have, and
+two US numbers: one for the agent and one for the mock gym.
+
+1. Give your computer a public address, for example with `ngrok http 8080`.
+2. Set these environment variables. Keep the auth token out of git.
+
+   | Variable | Value |
+   | --- | --- |
+   | `PUBLIC_HOST` | The public address without `https://` |
+   | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | From the Twilio Console |
+   | `AGENT_NUMBER`, `GYM_NUMBER` | Your two numbers, such as `+15125550100` |
+   | `DAILY_CAP_USD` | Optional. No new calls once the day's estimate passes it. The default is 5. |
+   | `GYM_SITUATION` | Optional. Which script the rep follows. The default is `sales_pitch`. |
+
+3. In the Twilio Console, set each number's "A call comes in" webhook, using POST:
+   - Agent number: `https://PUBLIC_HOST/voice/incoming`
+   - Gym number: `https://PUBLIC_HOST/voice/gym`
+4. Run `uv run hold-my-call serve` and call the agent number.
+
+Run one server process only. Calls in progress and the day's spending are kept in memory, so a
+restart forgets both.
+
 ## How it stays inside your limits
 
 You set the limits first: the most you will pay, and whether a free period, discount or pause is
@@ -39,16 +64,20 @@ acceptable. Then plain code, not the model, enforces them.
 | Offers | The agent must ask before accepting anything. Code compares it with your limits and with the amount the rep actually said. |
 | Speech | Words that sound like a yes to an uncleared offer are replaced before they are spoken. |
 | Proof | A cancellation counts only with a confirmation number the rep really gave. |
+| Consent | The request is read back, and only a clear yes starts the gym call and the callback. |
 | Dialing | Only the mock gym and a caller who agreed to a callback can be phoned. US numbers only, with a daily spending cap. |
 
-The speech check matches common phrases, so unusual wording could slip past it. The dialing rules
-are tested but not connected to anything yet, because this version makes no calls.
+The speech check matches common phrases, so unusual wording could slip past it. The spending cap uses
+an estimate per call, not Twilio's bill.
 
 ## Where things are
 
 | File in `src/hold_my_call` | Purpose |
 | --- | --- |
-| `agent.py` | The agent's instructions, tools and turn handling |
+| `agent.py`, `tool_agent.py` | The gym call: instructions, tools and turn handling |
+| `intake.py` | The first call: takes the request and reads it back |
+| `server.py`, `relay.py`, `calls.py` | Twilio webhooks, one live call, and linking the three calls |
+| `speech.py` | Spoken numbers to figures and back |
 | `limits.py`, `dialing.py` | The checks above |
 | `gym.py` | The mock gym's menu, rep and account record |
 | `scenarios.py`, `simulate.py` | The 12 situations and how they are scored |
