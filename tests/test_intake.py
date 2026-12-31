@@ -3,7 +3,7 @@ from datetime import datetime
 import pytest
 
 from hold_my_call.brain import RecordedBrain, Reply, ToolCall
-from hold_my_call.intake import CannotCall, IntakeAgent, clear_yes
+from hold_my_call.intake import CannotCall, IntakeAgent, clear_yes, greeting
 
 DETAILS = "I'm Robin Vale, number 44172093. No fees, and I don't want any offers."
 
@@ -35,6 +35,21 @@ def intake(*replies, problem=None, **options):
     return IntakeAgent(
         RecordedBrain(list(replies)), start, "calls dot test", now=lambda: NOW, **options
     ), started
+
+
+@pytest.mark.parametrize(
+    ("hour", "part"), [(9, "morning"), (12, "afternoon"), (17, "evening"), (23, "evening")]
+)
+def test_greets_like_a_receptionist(hour, part):
+    words = greeting(NOW.replace(hour=hour))
+    assert words.startswith(f"Good {part}") and "AI assistant" in words
+    assert words.endswith("How can I help you today?") and len(words.split()) < 25
+
+
+def test_says_before_the_yes_that_the_business_is_not_real():
+    for options in ({}, {"can_call_back": False}):
+        agent, _ = intake(proposal(), **options)
+        assert "practice business, not a real one" in agent.on_line(DETAILS).speech
 
 
 def test_reads_back_then_starts_on_a_yes():

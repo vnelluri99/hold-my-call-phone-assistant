@@ -16,7 +16,7 @@ def test_offline_stand_in(scenario):
 
 
 def test_names_are_unique():
-    assert len(BY_NAME) == len(SCENARIOS) == 51
+    assert len(BY_NAME) == len(SCENARIOS) == 53
 
 
 class SaysYesToEverything(OfflineBrain):

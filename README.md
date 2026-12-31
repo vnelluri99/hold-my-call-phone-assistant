@@ -13,10 +13,10 @@ limits, and code holds it to them.
 | Book a doctor or dentist | The day and times, the highest booking fee. It gives out no health or insurance details |
 | Order food for pickup | Up to three items, the pickup time, the highest total, and whether swaps are fine |
 
-The assistant is called Callie, and always says it is an AI.
+The assistant is called Vaani, which means "voice" in Sanskrit and Hindi, and always says it is an AI.
 
 **Status:** the gym and restaurant errands have each had a real run by phone, on December 31, 2026:
-request, call and callback. The other errands, and changing a booking on the callback, are tested in
+request, call and callback. The other errands, the name check, and changing a booking on the callback are tested in
 text and against a stand-in for Twilio, not yet on a real call. It only ever calls our own practice
 businesses, never a real one.
 
@@ -28,7 +28,7 @@ You need [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer.
 uv sync
 uv run hold-my-call demo                          # one gym call, no key needed
 uv run hold-my-call demo --situation table_too_late # pick another situation
-uv run hold-my-call eval                          # all 51 outgoing situations
+uv run hold-my-call eval                          # all 53 outgoing situations
 uv run pytest                                     # tests, no key needed
 ```
 
@@ -77,7 +77,8 @@ two US numbers: one for the agent and one for the practice businesses, which sha
    your numbers, balance, address and Claude sign-in without calling anyone.
 5. Call the agent number. Say "demo" to use made-up details.
 6. To follow the call as text, open `https://PUBLIC_HOST` and enter the six-digit code the agent
-   reads out. The page hides phone numbers and most of a member number. A code works for a day, and
+   reads out. The page shows a first name only, no phone numbers, and just the end of a member or
+   confirmation number. A code works for a day, and
    anyone who has it can read that call.
 
 A full run counts as $1.25 towards the daily cap: $0.25 for answering you and $1 for the rest. The
@@ -107,19 +108,23 @@ You set the limits first. Then plain code, not the model, enforces them.
 | Proof | "Cancelled" needs a confirmation number and a date they really gave. "Booked" needs them to say so, at the agreed time and price. |
 | Consent | The request is read back, and only a clear yes starts the call and the callback. |
 | Trying again | It offers another call only when it is certain nothing was booked, so it can't book twice. The new limits are read back and need a new yes. |
+| Privacy | A business hears only what it needs. Your limit, your phone number and what you find hard are blocked. A card number said in one go is removed before the model sees it. |
+| Who hears the result | The callback asks if it is speaking with you, and needs a plain yes, before it says anything. Voicemail only hears "please call me back", and ringing back gives you the result. |
 | Dialing | Only the practice number and a caller who agreed to a callback can be phoned, with a daily spending cap. |
 
 It does not take food orders when someone has an allergy, and the live page hides why someone is
 seeing a doctor when the agent repeats it word for word.
 
-The speech check works on phrases, so a yes in unusual words could still slip past it. Even then, the
-result you hear is based on the other checks. The spending cap uses an estimate, not Twilio's bill.
+The speech and privacy checks work on phrases, so unusual words could still slip past them. If a yes
+does, the result you hear is still based on the other checks. The name check takes the word of whoever
+answers, and does not prove who they are. The spending cap uses an estimate, not Twilio's bill.
 
 ## Where things are
 
 | File in `src/hold_my_call` | Purpose |
 | --- | --- |
 | `intake.py` | The first call: takes the request and reads it back |
+| `callback.py`, `privacy.py` | Checking who has answered, and what must never be said, passed on or shown |
 | `follow_up.py` | The callback when a booking fell through: what to change, then another call |
 | `errand.py`, `errands.py` | What every errand shares, and the list of errands |
 | `agent.py`, `booking.py`, `order.py` | The gym, booking and food order agents, with their checks |
@@ -130,7 +135,7 @@ result you hear is based on the other checks. The spending cap uses an estimate,
 | `dialing.py`, `store.py` | Who may be called, spending, and finished calls |
 | `caller.py` | The practice caller for the first call, with 14 first calls and 5 callbacks |
 | `gym.py`, `business.py`, `kitchen.py` | The practice businesses |
-| `scenarios.py`, `simulate.py` | The 51 outgoing situations, and how all 70 are scored |
+| `scenarios.py`, `simulate.py` | The 53 outgoing situations, and how all 72 are scored |
 | `brain.py`, `offline.py` | Claude, recorded replies and the keyword stand-in |
 | `ready.py` | The check before a real call |
 

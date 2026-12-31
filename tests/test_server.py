@@ -20,6 +20,7 @@ from hold_my_call.brain import RecordedBrain, Reply
 from hold_my_call.calls import PhoneError, Switchboard
 from hold_my_call.dialing import DialPolicy
 from hold_my_call.errands import sample
+from hold_my_call.live import view
 from hold_my_call.offline import OfflineBrain
 from hold_my_call.relay import Timing
 from hold_my_call.server import Settings, create_app
@@ -185,6 +186,20 @@ def code_in(words):
     return re.search(r"enter ((?:\d ?){6})", words)[1].replace(" ", "")
 
 
+def take_the_callback(twilio, path, answer="Yes, this is Robin."):
+    """Pick up the callback and say who we are. Returns the line, still open, and what we heard."""
+    ws, asked = twilio.connect(twilio.post(path, CallStatus="in-progress"), AGENT)
+    assert asked.endswith("Am I speaking with Robin?") and "book" not in asked
+    ws.send(prompt(answer))
+    return ws, ws.receive()["token"]
+
+
+def hear_the_callback(twilio, path):
+    ws, words = take_the_callback(twilio, path)
+    ws.close()
+    return words
+
+
 def test_three_calls_end_to_end(world):
     twilio, phone, _ = world
     words = ask_for_a_cancellation(twilio)
@@ -201,7 +216,7 @@ def test_three_calls_end_to_end(world):
 
     to, path, _ = phone.dialed.get(timeout=5)
     assert to == CALLER
-    spoken = twilio.post(path, CallStatus="in-progress").text
+    spoken = hear_the_callback(twilio, path)
     assert "membership is cancelled" in spoken and "PW-5 8 2 1 3" in spoken
     assert phone.dialed.empty()
 
@@ -211,6 +226,7 @@ def test_three_calls_end_to_end(world):
     shown = json.dumps(page, ensure_ascii=False)
     assert "44172093" not in shown and "4 4 1 7" not in shown and "•••093" in shown
     assert CALLER[2:] not in shown
+    assert "Vale" not in shown and "58213" not in shown and "•••213" in shown
 
 
 NEXT_WEEK = {"day": (date.today() + timedelta(days=7)).isoformat()}
@@ -228,7 +244,7 @@ def test_a_table_is_booked_end_to_end(world):
     said = twilio.bridge(agent_ws, gym_ws, greeting)
     assert any("$5 deposit per person" in line for line in said)
     _, path, _ = phone.dialed.get(timeout=5)
-    assert "table for 4 people is booked" in twilio.post(path).text
+    assert "table for 4 people is booked" in hear_the_callback(twilio, path)
     page = twilio.http.get(f"/live/{code_in(words)}").json()
     assert page["place"] == "Restaurant" and "$20" in page["callback"]
     assert page["typical_wait_s"] is not None
@@ -239,12 +255,16 @@ def test_a_table_is_booked_end_to_end(world):
 def test_a_failed_booking_can_be_changed_on_the_callback(world):
     twilio, phone, switchboard = world
     ask_for_a_cancellation(twilio, WANTED)
-    _, callback = finish_the_call(twilio, phone)
-    twiml = ET.fromstring(callback)
+    _, path = finish_the_call(twilio, phone)
+    twiml = ET.fromstring(twilio.post(path).text)
     relay = twiml.find("Connect/ConversationRelay")
     assert twiml[0].tag == "Pause" and relay.get("welcomeGreetingInterruptible") == "none"
-    ws, news = twilio.connect(httpx.Response(200, text=callback), AGENT)
-    assert "Callie" in news and "did not get a booking" in news and "agree to a deposit" in news
+    ws, news = take_the_callback(twilio, path)
+    assert (
+        news.startswith("Thank you, Robin.")
+        and "did not get a booking" in news
+        and "agree to a deposit" in news
+    )
     ws.send(prompt("I'll pay the deposit."))
     assert "deposit up to $20" in ws.receive()["token"]
     ws.send(prompt("Yes, that's right."))
@@ -252,8 +272,12 @@ def test_a_failed_booking_can_be_changed_on_the_callback(world):
     assert "calling the restaurant now" in words and ws.receive() == {"type": "end"}
     ws.close()
 
-    _, callback = finish_the_call(twilio, phone)  # the second call, to the same person
-    assert "table for 4 people is booked" in callback and "ConversationRelay" not in callback
+    _, path = finish_the_call(twilio, phone)  # the second call, to the same person
+    ws, news = take_the_callback(twilio, path)
+    assert "table for 4 people is booked" in news and "What should I change" not in news
+    ws.send(prompt("No, thank you."))
+    assert "Goodbye" in ws.receive()["token"] and ws.receive() == {"type": "end"}
+    ws.close()
     page = twilio.http.get(f"/live/{code_in(words)}").json()
     assert page["stage"] == "finished" and page["limits"]["Highest deposit"] == "$20"
     assert len({job.caller for job in switchboard.jobs.values()}) == 1
@@ -267,14 +291,15 @@ def finish_the_call(twilio, phone):
     agent_ws, _ = twilio.connect(twilio.post(path), AGENT)
     said = [greeting, *twilio.bridge(agent_ws, business_ws, greeting)]
     _, path, _ = phone.dialed.get(timeout=5)
-    return " ".join(said), twilio.post(path).text
+    return " ".join(said), path
 
 
 @pytest.mark.first_call(order(**NEXT_WEEK))
 def test_food_is_ordered_end_to_end(world):
     twilio, phone, _ = world
     words = ask_for_a_cancellation(twilio, HUNGRY)
-    said, callback = finish_the_call(twilio, phone)
+    said, path = finish_the_call(twilio, phone)
+    callback = hear_the_callback(twilio, path)
     assert "Corner Slice" in said and "garlic bread" in said
     assert "2 margherita pizzas and 1 caesar salad" in callback and "$33" in callback
     page = twilio.http.get(f"/live/{code_in(words)}").json()
@@ -288,10 +313,16 @@ CHECKUP = {"kind": "doctor", "problem": "a sore knee", "earliest": "09:00", "lat
 def test_a_doctor_is_booked_and_the_reason_stays_private(world):
     twilio, phone, switchboard = world
     words = ask_for_a_cancellation(twilio, WANTED)
-    said, callback = finish_the_call(twilio, phone)
-    assert "Maple Family Clinic" in said and "doctor's appointment is booked" in callback.replace(
-        "&#x27;", "'"
+    said, path = finish_the_call(twilio, phone)
+    # Whoever picks up learns nothing until they say who they are.
+    ws, asked = take_the_callback(twilio, path, "Who is this?")
+    assert "only for Robin" in asked and "doctor" not in asked
+    ws.send(prompt("Yes, it's me."))
+    assert (
+        "Maple Family Clinic" in said
+        and "doctor's appointment is booked" in (ws.receive()["token"])
     )
+    ws.close()
     job = next(iter(switchboard.jobs.values()))
     job.agent.events[0].text += " It is about a sore knee."
     page = json.dumps(twilio.http.get(f"/live/{code_in(words)}").json())
@@ -401,6 +432,32 @@ def test_page_opens_with_a_sample_call(world):
     assert any(event["allowed"] is False for event in call["events"])
 
 
+def test_ringing_back_gives_the_result_that_voicemail_did_not(world):
+    twilio, phone, _ = world
+    ask_for_a_cancellation(twilio)
+    twilio.post(phone.dialed.get(timeout=5)[2], CallStatus="no-answer")
+    ws, words = take_the_callback(
+        twilio, phone.dialed.get(timeout=5)[1], "Please leave a message after the tone."
+    )
+    assert "Please call me back" in words and "gym" not in words
+    ws.close()
+
+    assert "How can I help" in twilio.post("/voice/incoming", From="+13035550123").text
+    ws, asked = twilio.connect(twilio.post("/voice/incoming", From=CALLER), CALLER)
+    assert "message about your last request" in asked and "gym" not in asked
+    ws.send(prompt("Yes."))
+    assert "did not pick up" in ws.receive()["token"]
+    ws.close()
+    assert "How can I help" in twilio.post("/voice/incoming", From=CALLER).text
+
+
+def test_a_caller_abroad_can_read_the_whole_confirmation_number():
+    request = sample("gym", date.today())
+    said = "Hi Robin, your confirmation number is PW-58213."
+    assert "PW-58213" in view("finished", request, [], said, "PW-58213", True)["callback"]
+    assert "PW-58213" not in view("finished", request, [], said, "PW-58213")["callback"]
+
+
 def test_small_noises_do_not_interrupt(world):
     twilio, _, _ = world
     relay = ET.fromstring(twilio.post("/voice/incoming", From=CALLER).text)[0][0]
@@ -422,7 +479,7 @@ def test_agent_keeps_one_voice_and_the_gym_has_another(world):
     twilio.post(status, CallStatus="no-answer")
     callback = voices(twilio.post(phone.dialed.get(timeout=5)[1]))
     assert len(intake) == 1 and gym_call == intake and gym.isdisjoint(intake)
-    assert callback == {f"Google.{voice}" for voice in intake}
+    assert callback == intake
 
 
 def test_twilio_decides_when_a_turn_ends(world):
@@ -453,7 +510,7 @@ def test_gym_never_answers(world):
         assert twilio.post(status, CallStatus="no-answer").status_code == 204
     to, path, _ = phone.dialed.get(timeout=5)
     assert to == CALLER
-    assert "did not pick up" in twilio.post(path).text
+    assert "did not pick up" in hear_the_callback(twilio, path)
     assert phone.dialed.empty()
 
 
@@ -522,7 +579,7 @@ def test_line_drops_during_the_gym_call(world):
     ws, _ = twilio.connect(twilio.post(path), AGENT)
     ws.close()
     _, path, _ = phone.dialed.get(timeout=5)
-    assert "could not confirm" in twilio.post(path).text
+    assert "could not confirm" in hear_the_callback(twilio, path)
 
 
 def test_dial_failure_is_told_to_the_caller(world):
@@ -534,7 +591,7 @@ def test_dial_failure_is_told_to_the_caller(world):
 def test_unsigned_requests_are_refused(world):
     twilio, phone, _ = world
     assert twilio.http.post("/voice/incoming", data={"From": CALLER}).status_code == 403
-    for path in ["/ws/intake", "/ws/gym", "/ws/gym-call"]:
+    for path in ["/ws/intake", "/ws/gym", "/ws/gym-call", "/ws/callback"]:
         with pytest.raises(InvalidStatus):
             twilio.open(path)
 

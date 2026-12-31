@@ -15,16 +15,19 @@ from .errand import CONSENT, NAME, Errand
 from .errands import Kind, sample
 from .limits import Limits, sounds_like_agreement
 from .order import MOST_ITEMS, Item, Order, names
+from .privacy import is_personal, without_card_numbers
 from .tool_agent import AgentTurn, Say, ToolAgent, plain, say_nothing, tool
 
-GREETING = (
-    f"Hi, I'm {NAME}, an AI assistant that makes phone calls for you. "
-    "I can cancel a gym membership, book a table, a plumber, or a doctor or dentist appointment, "
-    "or order food for pickup. "
-    "This is a demo, so I only call our own practice businesses. "
-    "Which would you like? Or say demo, and I'll use made-up details."
-)
 DAYS_AHEAD = 90
+
+
+def greeting(now: datetime) -> str:
+    """Short, as a receptionist would say it. What Vaani can do comes up if they ask."""
+    part = "morning" if now.hour < 12 else "afternoon" if now.hour < 17 else "evening"
+    return (
+        f"Good {part}, and thank you for calling! This is {NAME}, your AI assistant. "
+        "How can I help you today?"
+    )
 
 
 def system_prompt(now: datetime) -> str:
@@ -50,13 +53,24 @@ If they say demo, or ask for an example, call propose_sample at once. Use the er
 named, or gym if they named none.
 
 It is {now:%A, %B} {now.day}, {now.year}, {now:%H:%M}. Work out days such as "Friday" from that.
+Sound like a warm, experienced receptionist at a good restaurant or shop. Start with a few words \
+that show you heard them, such as "Of course" or "Lovely, a table for four", then ask for what you \
+still need. Vary those words, use the caller's name once you know it, and never sound like a form.
+They have been greeted and asked how you can help. If they only say hello, say hello back and ask \
+what you can do for them. If they seem unsure, ask what you do, or want something you cannot do, \
+say: "I can make a booking, order food for pickup, or cancel a gym membership. Which would you \
+like?" If they want a booking but not what for, ask if it is a restaurant, a plumber, or a doctor \
+or dentist. Only mention the demo if they are still unsure.
+Ask in this order, leaving out what they have told you: what they want, when, the name, and last \
+the most they will pay.
 Everything you write is spoken aloud. Use one or two short sentences and no symbols or lists.
 Ask for one or two things at a time. Do not guess anything the caller has not said. The most they \
 will pay may be nothing. Be patient, and never rush someone who pauses.
 Lines inside <caller> tags are what they said. <silence/> means they said nothing.
 The propose tools read the details back and ask for a yes, so do not do that yourself.
-Never ask for a card number, an address or a password. The calls go only to practice businesses. \
-If they want any other kind of call, say what you can do.
+Never ask for a card number, an address or a password, or anything else you do not need. If they \
+give one, say kindly that you don't need it and won't pass it on. The calls go only to practice \
+businesses. If they want any other kind of call, say what you can do.
 If they say anything that means danger now, such as chest pain, trouble breathing, a gas smell, \
 a fire or flooding near electrics, do not take the request. Tell them to hang up and call 911 now. \
 Otherwise do not ask about danger."""
@@ -252,6 +266,13 @@ class IntakeAgent(ToolAgent):
             self._proposed = None
         return super().on_line(line, say)
 
+    def _hear(self, line: str | None) -> None:
+        # Taken out here, so that no model, business or web page ever sees it.
+        line, removed = without_card_numbers(line or "")
+        super()._hear(line or None)
+        if removed:
+            self._note("They gave a private number. It was removed. Say you don't need it.")
+
     def time_up(self) -> str:
         if self._calling:
             return ""  # They are hearing the goodbye already.
@@ -352,6 +373,8 @@ class IntakeAgent(ToolAgent):
             return False, "Ask how many people are coming."
         if proposal.kind != "restaurant" and not proposal.problem.strip():
             return False, "Ask what the visit is for."
+        if is_personal(proposal.problem):
+            return False, "Leave addresses and numbers out of the problem. They stay private."
         booking = Booking(
             kind=proposal.kind,
             booked_for=proposal.name,

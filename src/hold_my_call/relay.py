@@ -17,7 +17,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from .errands import Business
 from .speech import for_voice, from_voice
-from .tool_agent import AgentTurn, Say, ToolAgent
+from .tool_agent import AgentTurn, Say
 
 log = logging.getLogger(__name__)
 
@@ -70,10 +70,16 @@ class Timing:
         return len(for_voice(text).split()) / self.words_per_s
 
 
+class Speaks(Protocol):
+    def on_line(self, line: str | None, say: Say) -> AgentTurn: ...
+    def interrupted(self, heard: str) -> None: ...
+    def time_up(self) -> str: ...
+
+
 class AgentParty:
     """An agent on the phone. It listens to speech and ignores key presses."""
 
-    def __init__(self, agent: ToolAgent):
+    def __init__(self, agent: Speaks):
         self.agent = agent
 
     def on_line(self, line: str | None, say: Say) -> AgentTurn:

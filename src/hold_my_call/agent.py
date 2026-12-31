@@ -19,6 +19,7 @@ from .limits import (
     sounds_like_refusal,
     took_the_offer,
 )
+from .privacy import shares_too_much
 from .tool_agent import AgentTurn, Say, plain, say_nothing, tool
 
 
@@ -144,6 +145,9 @@ How to talk:
 - In your first words to a person, say you are {NAME}, an AI assistant calling for the member. \
 Say it once.
 - Never guess the member's gender from their name. Call them by name, "the member" or "they".
+- Share only the details above, and only when they need them. Never say why the member \
+is not calling, what they find hard, or the most they will pay. If asked, say \
+you can't share that, and carry on.
 - Check any name or number the rep reads back. If it is wrong, say the right one.
 - Be polite and firm. Say a clear no to offers outside the limits and return to the cancellation.
 
@@ -219,6 +223,10 @@ class GymAgent(ErrandAgent):
             self._offer = f"{self._offer} {self._last_line}".strip()
 
     @property
+    def code(self) -> str:
+        return self.confirmation_number
+
+    @property
     def has_proof(self) -> bool:
         return bool(self.confirmation_number)
 
@@ -273,10 +281,19 @@ class GymAgent(ErrandAgent):
         turn.hang_up = True
         return True, "Hanging up."
 
+    def _too_much(self, words: str) -> str:
+        ours = (self.request.member_name, self.request.member_number)
+        limit = self.request.limits.max_fee_usd
+        return shares_too_much(words, self._heard, limit, self._agreed_usd, ours)
+
     def may_say(self, words: str) -> bool:
+        if self._too_much(words):
+            return False
         return screen_speech(words, self._offer, self._approved_usd is not None).allowed
 
     def instead_of(self, words: str) -> str:
+        if reason := self._too_much(words):
+            return self._keep_private(words, reason, SAFE_REFUSAL if self._offer else "")
         reason = "It was not a clear no to an offer that was not cleared."
         self._check(False, f"Blocked words: {words!r}. {reason}")
         # The model must know what was really said, or its next reply answers the wrong call.

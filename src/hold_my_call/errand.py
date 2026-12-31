@@ -7,11 +7,12 @@ from typing import Literal
 from pydantic import BaseModel
 
 from .brain import Brain
+from .privacy import CANT_SHARE
 from .tool_agent import AgentTurn, ToolAgent, tool
 
 Outcome = Literal["cancelled", "kept", "needs_member", "booked", "not_booked", "dropped"]
 CONSENT = "may I call you back"
-NAME = "Callie"  # what the assistant calls itself on every call
+NAME = "Vaani"  # what the assistant calls itself on every call
 
 
 class Errand(BaseModel):
@@ -47,9 +48,13 @@ class Errand(BaseModel):
 
     def read_back(self, can_call_back: bool = True) -> str:
         if can_call_back:
-            end = f"Then I'll call you back on this number. Is that right, and {CONSENT}?"
+            end = (
+                "This is a demo, so I'll ring our own practice business, not a real one. "
+                f"Then I'll call you back on this number. Is that right, and {CONSENT}?"
+            )
         else:
             end = (
+                "This is a demo, so I'll ring our own practice business, not a real one. "
                 "I can only ring US numbers back, so you'll find the result on a web page. "
                 "Is that right?"
             )
@@ -89,6 +94,25 @@ class ErrandAgent(ToolAgent):
     def in_doubt(self) -> bool:
         """Have we said yes to something they have not confirmed yet?"""
         return False
+
+    @property
+    def code(self) -> str:
+        """The confirmation number or reference they gave."""
+        return ""
+
+    @abstractmethod
+    def _too_much(self, words: str) -> str:
+        """Why these words would share something private, or nothing."""
+
+    def _keep_private(self, words: str, reason: str, no_to_offer: str = "") -> str:
+        """Record the blocked words and return what to say instead.
+
+        With an offer on the table they need a no to that, not "I can't share that".
+        """
+        instead = no_to_offer or CANT_SHARE
+        self._check(False, f"Kept private. {reason}")
+        self._note(f"Not spoken: {words!r}. {reason} You said instead: {instead!r}")
+        return instead
 
     @property
     def can_retry(self) -> bool:

@@ -18,15 +18,16 @@ from twilio.rest import Client
 from twilio.twiml.voice_response import Connect, VoiceResponse
 
 from .brain import Brain, ClaudeBrain
+from .callback import CallbackAgent, opening, opening_when_they_ring
 from .calls import FIRST_CALL_USD, Job, PhoneError, Switchboard, mask
 from .dialing import DialPolicy, DialRefused, is_us_number
 from .errand import NAME
 from .errands import agent_for, business_for
 from .follow_up import FollowUpAgent
-from .intake import GREETING, IntakeAgent
+from .intake import IntakeAgent, greeting
 from .live import LIVE_PAGE, PAGE_HEADERS, GuessLimit, sample_view
 from .relay import AgentParty, GymParty, Timing, receive_setup, run_call
-from .speech import for_voice, spoken_address
+from .speech import spoken_address
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -139,6 +140,9 @@ def create_app(
             raise HTTPException(403)
         return form
 
+    def local_now() -> datetime:
+        return datetime.now(ZoneInfo(settings.time_zone))
+
     Form = Annotated[dict[str, str], Depends(signed_form)]
 
     def find(job_id: str) -> Job:
@@ -187,6 +191,17 @@ def create_app(
         response.append(connect)
         return xml(response)
 
+    def call_back(job: Job, first_words: Callable[[str], str], pause: int = 0, **sent) -> Response:
+        return relay(
+            "/ws/callback",
+            settings.agent_voice,
+            first_words(job.first_name),
+            sent={"job": job.id, **sent},
+            pause=pause,
+            # Their "Hello?" must not cut off the question.
+            welcome_greeting_interruptible="none",
+        )
+
     def say(response: VoiceResponse, words: str) -> None:
         # <Say> wants the provider in front of the voice name. Conversation Relay does not.
         response.say(words, voice=f"Google.{settings.agent_voice}")
@@ -196,6 +211,8 @@ def create_app(
 
     async def ring_later(job: Job) -> None:
         await asyncio.sleep(settings.ring_again_s)
+        if job.delivered:  # they rang us first
+            return
         await asyncio.to_thread(switchboard.ring_back, job)
 
     @app.get("/health")
@@ -212,7 +229,9 @@ def create_app(
             response = VoiceResponse()
             say(response, LIMIT_REACHED)
             return xml(response)
-        return relay("/ws/intake", settings.agent_voice, GREETING)
+        if job := switchboard.waiting_for(caller):
+            return call_back(job, opening_when_they_ring, they_rang="yes")
+        return relay("/ws/intake", settings.agent_voice, greeting(local_now()))
 
     @app.post("/voice/gym")
     def gym(form: Form) -> Response:
@@ -233,24 +252,7 @@ def create_app(
 
     @app.post("/voice/callback/{job_id}")
     def callback(job_id: str, form: Form) -> Response:
-        job = find(job_id)
-        if job.can_retry:
-            # Their "Hello?" must not cut the news short, so it cannot be interrupted.
-            return relay(
-                "/ws/callback",
-                settings.agent_voice,
-                for_voice(FollowUpAgent.greeting(job.agent)),
-                sent={"job": job.id},
-                pause=1,
-                welcome_greeting_interruptible="none",
-            )
-        message = for_voice(job.callback)
-        response = VoiceResponse()
-        response.pause(length=1)
-        say(response, f"This is {NAME}, your AI assistant. {message}")
-        response.pause(length=1)
-        say(response, f"Once more. {message} Goodbye.")
-        return xml(response)
+        return call_back(find(job_id), opening, pause=1)
 
     @app.post("/voice/gym-status/{job_id}")
     def gym_status(job_id: str, form: Form) -> Response:
@@ -298,11 +300,11 @@ def create_app(
             lambda request: switchboard.start(caller, request),
             spoken_address(settings.public_host),
             can_call_back=is_us_number(caller),
-            now=lambda: datetime.now(ZoneInfo(settings.time_zone)),
+            now=local_now,
         )
         try:
             timing = replace(settings.timing, max_call_s=settings.timing.first_call_s)
-            await run_call(ws, AgentParty(agent), timing, GREETING)
+            await run_call(ws, AgentParty(agent), timing, greeting(local_now()))
         finally:
             log.info("Claude on the first call: %s", agent.usage)
 
@@ -311,20 +313,33 @@ def create_app(
         if (setup := await accept(ws)) is None:
             return
         job = switchboard.jobs.get(setup.get("customParameters", {}).get("job", ""))
-        if job is None or not job.can_retry:
+        if job is None or not job.callback:
             await ws.close(1008)
             return
-        agent = FollowUpAgent(
-            job.agent,
-            new_brain(),
-            lambda request: switchboard.start(job.caller, request),
-            spoken_address(settings.public_host),
-            now=lambda: datetime.now(ZoneInfo(settings.time_zone)),
+
+        def done() -> None:
+            job.delivered = True
+
+        def follow_up() -> FollowUpAgent:
+            return FollowUpAgent(
+                job.agent,
+                new_brain(),
+                lambda request: switchboard.start(job.caller, request),
+                spoken_address(settings.public_host),
+                now=local_now,
+            )
+
+        they_rang = setup["customParameters"].get("they_rang") == "yes"
+        agent = CallbackAgent(
+            job.request.name,
+            job.callback,
+            told=done,
+            # Someone else on this phone may want an errand of their own next time they ring.
+            refused=done if they_rang else lambda: None,
+            follow_up=follow_up if job.can_retry else None,
         )
         try:
-            await run_call(
-                ws, AgentParty(agent), settings.timing, FollowUpAgent.greeting(job.agent)
-            )
+            await run_call(ws, AgentParty(agent), settings.timing, opening(job.first_name))
         finally:
             log.info("Claude on the callback: %s", agent.usage)
 

@@ -50,6 +50,7 @@ change. Answer questions about the call from what is written above. If they do n
 call, use end_call. For a different kind of errand, tell them to ring you again.
 
 It is {now:%A, %B} {now.day}, {now.year}, {now:%H:%M}. Work out days such as "Friday" from that.
+Sound like a warm, experienced receptionist: show you heard them in a few words, then ask.
 Everything you write is spoken aloud. Use one or two short sentences and no symbols or lists.
 Do not guess anything they have not said. Be patient, and never rush someone who pauses.
 Lines inside <caller> tags are what they said. <silence/> means they said nothing.
@@ -76,17 +77,13 @@ class FollowUpAgent(IntakeAgent):
         super().__init__(brain, start, live_page, now=now)
         assert isinstance(call.request, Booking)
         self._before = call.request
+        self.question = question(call.request)
         self._system = system_prompt(call, call.request, now())
         wanted = "propose_order" if isinstance(call.request, Order) else "propose_booking"
         self._tools = [*(t for t in TOOLS if t["name"] == wanted), END_CALL]
         # They gave these on the first call, so they need not say them again.
         items = call.request.items if isinstance(call.request, Order) else []
         self._heard = "\n".join([call.request.name, *(item.name for item in items)])
-
-    @staticmethod
-    def greeting(call: ErrandAgent) -> str:
-        assert isinstance(call.request, Booking)
-        return f"This is {NAME}, your AI assistant. {call.callback()} {question(call.request)}"
 
     def time_up(self) -> str:
         if self._calling:

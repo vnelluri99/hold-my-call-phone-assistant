@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 
+from .dialing import is_us_number
 from .errand import Errand
+from .privacy import for_the_page
 from .speech import from_voice
 from .tool_agent import Event
 
@@ -44,21 +46,34 @@ class GuessLimit:
 
 
 def live_view(job: "Job") -> dict:
-    """What the page may show. No phone numbers, and only the end of a member number."""
-    return view(job.stage, job.request, job.agent.events if job.agent else [], job.callback)
+    """What the page may show: no phone numbers, a first name, and the end of any other number."""
+    agent = job.agent
+    # Callers we cannot ring back have only this page to read their confirmation number from.
+    return view(
+        *(job.stage, job.request, agent.events if agent else [], job.callback),
+        code=agent.code if agent else "",
+        show_code=not is_us_number(job.caller),
+    )
 
 
-def view(stage: str, request: Errand, events: list[Event], callback: str) -> dict:
+def view(
+    stage: str,
+    request: Errand,
+    events: list[Event],
+    callback: str,
+    code: str = "",
+    show_code: bool = False,
+) -> dict:
     events = list(events)
     secret, private = request.secret, request.private
 
-    def hide(text: str) -> str:
+    def hide(text: str, show_code: bool = False) -> str:
         text = from_voice(text)
         if secret:
             text = re.sub(r"[ ,-]*".join(secret), f"•••{secret[-3:]}", text)
         if private:
             text = re.sub(re.escape(private), "(private)", text, flags=re.I)
-        return text
+        return for_the_page(text, request.name, code, show_code)
 
     waits = [e.waited_s for e in events if e.waited_s is not None]
     return {
@@ -76,7 +91,7 @@ def view(stage: str, request: Errand, events: list[Event], callback: str) -> dic
             for e in events
         ],
         "typical_wait_s": round(median(waits), 1) if waits else None,
-        "callback": hide(callback),
+        "callback": hide(callback, show_code),
     }
 
 

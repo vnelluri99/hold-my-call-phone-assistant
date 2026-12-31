@@ -44,10 +44,15 @@ class Job:
     code: str = field(default_factory=lambda: f"{secrets.randbelow(10**6):06}")
     created: float = field(default_factory=time.time)
     rung_again: bool = False
+    delivered: bool = False  # someone who said they are the caller has heard the result
 
     @property
     def kind(self) -> Kind:
         return kind_of(self.request)
+
+    @property
+    def first_name(self) -> str:
+        return self.request.name.split()[0]
 
     @property
     def can_retry(self) -> bool:
@@ -117,6 +122,15 @@ class Switchboard:
                     return job
         return None
 
+    def waiting_for(self, caller: str) -> Job | None:
+        """The latest result this person has not heard yet, for when they ring us back."""
+        if not is_us_number(caller):
+            return None
+        with self._lock:
+            self._forget_old()
+            mine = [j for j in self.jobs.values() if j.caller == caller and j.callback]
+        return mine[-1] if mine and not mine[-1].delivered else None
+
     def view(self, code: str) -> dict | None:
         """What the live page shows for this code, during the call and for a day after it."""
         with self._lock:
@@ -126,7 +140,7 @@ class Switchboard:
 
     def call_over(self, job: Job) -> None:
         """Tell the caller, exactly once, whichever way the call ended."""
-        first = job.request.name.split()[0]
+        first = job.first_name
         with self._lock:
             if job.callback:
                 return
@@ -151,7 +165,7 @@ class Switchboard:
                 self.store.forget(call_id)
                 continue
             job = Job(caller=caller, request=errand, id=call_id, code=code)
-            first = job.request.name.split()[0]
+            first = job.first_name
             job.callback = (
                 f"Hi {first}. I had a technical problem during the call to {job.request.place}, "
                 "so I can't confirm anything. Please call me again."
@@ -168,7 +182,7 @@ class Switchboard:
     def callback_missed(self, job: Job) -> bool:
         """Is one more try due? People miss calls, but nobody wants to be pestered."""
         with self._lock:
-            due, job.rung_again = not job.rung_again, True
+            due, job.rung_again = not (job.rung_again or job.delivered), True
         return due
 
     def ring_back(self, job: Job) -> None:

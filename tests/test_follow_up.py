@@ -6,7 +6,7 @@ from test_intake import HUNGRY, NOW, booking, order
 from hold_my_call.booking import Booking, BookingAgent
 from hold_my_call.brain import RecordedBrain, Reply, ToolCall
 from hold_my_call.errands import sample
-from hold_my_call.follow_up import LEAVE_IT, FollowUpAgent
+from hold_my_call.follow_up import LEAVE_IT, FollowUpAgent, question
 from hold_my_call.order import OrderAgent
 from hold_my_call.tool_agent import Event
 
@@ -44,9 +44,7 @@ def follow_up(*replies, kind="restaurant"):
     ],
 )
 def test_the_news_ends_with_what_could_change(kind, limit):
-    words = FollowUpAgent.greeting(finished(kind))
-    assert words.startswith("This is Callie, your AI assistant. Hi Robin, I did not get")
-    assert "They only had 7:30" in words and f"agree to {limit}" in words
+    assert f"agree to {limit}" in question(finished(kind).request)
 
 
 def test_calls_again_with_the_change_after_a_yes():
