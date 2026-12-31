@@ -57,8 +57,9 @@ Lines inside <caller> tags are what they said. <silence/> means they said nothin
 The propose tools read the details back and ask for a yes, so do not do that yourself.
 Never ask for a card number, an address or a password. The calls go only to practice businesses. \
 If they want any other kind of call, say what you can do.
-If anyone may be in danger, such as chest pain, trouble breathing, a gas smell, a fire \
-or flooding near electrics, do not take the request. Tell them to hang up and call 911 now."""
+If they say anything that means danger now, such as chest pain, trouble breathing, a gas smell, \
+a fire or flooding near electrics, do not take the request. Tell them to hang up and call 911 now. \
+Otherwise do not ask about danger."""
 
 
 class CannotCall(Exception):

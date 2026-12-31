@@ -64,7 +64,7 @@ def test_model_failure_ends_the_call_politely():
     a = agent()
     turn = a.on_line("Hello?")
     assert turn.hang_up and "Goodbye" in turn.speech
-    assert a.outcome == "needs_member"
+    assert a.outcome == "dropped"
 
 
 def fake_client(stop_reason):

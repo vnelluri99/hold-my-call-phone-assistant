@@ -255,7 +255,7 @@ def test_a_polite_question_is_not_a_yes(words):
 
 def test_last_words_match_what_was_agreed():
     a = booked(agent(approve(), YES))
-    assert "don't book" in a.time_up() and a.outcome == "not_booked"
+    assert "don't book" in a.time_up() and a.outcome == "dropped"
     a = confirmed()
     assert "don't book" not in a.time_up() and a.outcome == "booked"
     assert a.time_up() == ""
@@ -298,3 +298,12 @@ def test_appointment_callback():
     assert a.callback() == (
         "Hi Robin, your doctor's appointment is booked for Friday, January 8 at 7 PM."
     )
+
+
+def test_a_failure_after_our_yes_does_not_claim_there_is_no_booking():
+    a = booked(agent(approve(), YES))  # the recording ends here, as if Claude stopped answering
+    a.on_line("You're booked for 7.")
+    assert a.outcome == "dropped" and "could not confirm" in a.callback()
+    a = booked(agent(approve(), YES))
+    a.time_up()
+    assert "could not confirm" in a.callback()

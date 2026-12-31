@@ -364,6 +364,10 @@ class BookingAgent(ErrandAgent):
         return self.recorded
 
     @property
+    def in_doubt(self) -> bool:
+        return self._slot is not None
+
+    @property
     def goodbye(self) -> str:
         if self.recorded:
             return "Thank you. I have to end this call now. Goodbye."

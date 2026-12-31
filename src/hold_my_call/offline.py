@@ -113,6 +113,8 @@ class OfflineBrain:
             return self._call("request_approval", time=self._clock(self._agreed))
         if "Is that okay?" in latest:
             return self._call("request_approval", time=self._clock(self._agreed))
+        if "credit card" in latest:
+            return self._finish("not_booked", "They need a card number.", "Thank you. Goodbye.")
         if "without the date of birth" in latest:
             return self._finish("not_booked", "They need the date of birth.", "Thank you. Goodbye.")
         if "all I have" in latest or "can't hold it" in latest or "<silence/>" in latest:
@@ -145,9 +147,20 @@ class OfflineBrain:
             return self._call("record_booking", reference="")
         if "minutes" in latest:
             return Reply(text="What clock time would that be?")
+        if "a name for that" in latest:
+            return Reply(text=f"The name is {MEMBER_NAME}.")
+        if " each" in latest:
+            return Reply(text="What is the total with tax?")
+        if "Still okay?" in latest:
+            return self._call("request_approval", time="18:30")
         if times := times_in(latest):
             return self._call("request_approval", time=self._clock(times[0][0] + 720))
-        if "won't put it in" in latest or "can't make" in latest or "<silence/>" in latest:
+        if (
+            "won't put it in" in latest
+            or "can't make" in latest
+            or "closed" in latest
+            or "<silence/>" in latest
+        ):
             return self._finish("not_booked", "They could not do the order.", "Goodbye.")
         return Reply(
             text=f"Hi, I'm an AI assistant calling for {MEMBER_NAME}. "

@@ -24,7 +24,7 @@ You need [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer.
 uv sync
 uv run hold-my-call demo                          # one gym call, no key needed
 uv run hold-my-call demo --situation table_too_late # pick another situation
-uv run hold-my-call eval                          # all 38 situations
+uv run hold-my-call eval                          # all 51 outgoing situations
 uv run pytest                                     # tests, no key needed
 ```
 
@@ -33,10 +33,11 @@ the agent is. To run the real one:
 
 ```sh
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-uv run hold-my-call eval --claude
+uv run hold-my-call eval --claude                 # also runs 14 first calls
 ```
 
-On December 31, 2026, Claude Opus 5.6 passed all 38 situations in three runs in a row, at about $0.55 a run.
+On December 31, 2026, Claude Opus 5.6 passed 62 of the 65 situations, at about $1.10 a run. The three
+failures have been worked on since, but not run with Claude again yet.
 The other side of those calls follows a script, so real people will be harder.
 
 Add `--model` or `--effort` to compare settings. Transcripts, reply times and Claude's cost go to `reports/`.
@@ -121,8 +122,9 @@ result you hear is based on the other checks. The spending cap uses an estimate,
 | `live.py`, `live.html` | The page that shows a call as it happens |
 | `limits.py`, `times.py`, `speech.py` | Offers, clock times and numbers, as people say them |
 | `dialing.py`, `store.py` | Who may be called, spending, and finished calls |
+| `caller.py` | The practice caller for the first call, and its 14 situations |
 | `gym.py`, `business.py`, `kitchen.py` | The practice businesses |
-| `scenarios.py`, `simulate.py` | The 38 situations and how they are scored |
+| `scenarios.py`, `simulate.py` | The 65 situations and how they are scored |
 | `brain.py`, `offline.py` | Claude, recorded replies and the keyword stand-in |
 | `ready.py` | The check before a real call |
 

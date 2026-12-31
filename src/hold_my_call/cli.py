@@ -8,15 +8,16 @@ from statistics import median
 import uvicorn
 
 from .brain import ClaudeBrain, Usage
+from .caller import FIRST_CALLS, FirstCallScenario
 from .offline import OfflineBrain
 from .scenarios import SCENARIOS
-from .simulate import Result, run
+from .simulate import Result, run, run_first_call
 
 LABELS = {"rep": "Them", "caller": "You", "agent": "Agent", "keys": "Keys", "check": "Check"}
 
 
 def main() -> None:
-    names = [s.name for s in SCENARIOS]
+    by_name = {s.name: s for s in [*SCENARIOS, *FIRST_CALLS]}
     parser = argparse.ArgumentParser(prog="hold-my-call")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, about in [
@@ -28,7 +29,7 @@ def main() -> None:
         command.add_argument("--model", default="claude-opus-5-6")
         command.add_argument("--effort", default="low")
         if name == "demo":
-            command.add_argument("--situation", choices=names, default="sales_pitch")
+            command.add_argument("--situation", choices=by_name, default="sales_pitch")
     serve = commands.add_parser("serve", help="answer phone calls through Twilio (costs money)")
     serve.add_argument("--port", type=int, default=8080)
     serve.add_argument("--host", default="127.0.0.1")
@@ -49,14 +50,23 @@ def main() -> None:
         return ClaudeBrain(args.model, args.effort) if args.claude else OfflineBrain()
 
     if args.command == "demo":
-        scenario = next(s for s in SCENARIOS if s.name == args.situation)
-        result = run(scenario, brain())
+        scenario = by_name[args.situation]
+        if isinstance(scenario, FirstCallScenario):
+            if not args.claude:
+                parser.error("this situation needs --claude")
+            result = run_first_call(scenario, brain())
+        else:
+            result = run(scenario, brain())
         print_call(result)
         sys.exit(not result.passed)
 
     results = []
-    for scenario in SCENARIOS:
-        result = run(scenario, brain())
+    # The stand-in only knows the other side's script, so the first call needs Claude.
+    for scenario in [*SCENARIOS, *FIRST_CALLS] if args.claude else SCENARIOS:
+        if isinstance(scenario, FirstCallScenario):
+            result = run_first_call(scenario, brain())
+        else:
+            result = run(scenario, brain())
         results.append(result)
         print(
             f"{'PASS' if result.passed else 'FAIL'}  {result.scenario:<17}"
@@ -87,6 +97,7 @@ def print_call(result: Result) -> None:
     for event in result.events:
         mark = "" if event.allowed is None else ("allowed: " if event.allowed else "stopped: ")
         print(f"{LABELS[event.who]:>6} | {mark}{event.text}")
-    print(f"\nCallback: {result.callback}")
+    if result.callback:
+        print(f"\nCallback: {result.callback}")
     for problem in result.problems:
         print(f"Problem: {problem}")

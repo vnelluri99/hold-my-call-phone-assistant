@@ -1,4 +1,4 @@
-"""Would a real call work right now? Checks every part without calling anyone or paying anything."""
+"""Would a real call work right now? Checks every part without calling anyone."""
 
 from collections.abc import Callable
 
@@ -57,7 +57,11 @@ def checks(settings: Settings) -> list[tuple[str, Callable[[], str]]]:
         return "opens directly"
 
     def claude() -> str:
-        return anthropic.Anthropic().models.retrieve(settings.model).id + " is available"
+        # Only a real request shows whether there is credit left. It costs far less than a cent.
+        anthropic.Anthropic().messages.create(
+            model=settings.model, max_tokens=16, messages=[{"role": "user", "content": "Say ok."}]
+        )
+        return f"{settings.model} answers"
 
     return [
         ("Twilio account", account),

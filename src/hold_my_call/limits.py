@@ -105,7 +105,8 @@ _MENTIONS_YES = re.compile(
     re.I,
 )
 _STRONG_YES = re.compile(
-    r"\b(accept|agree|deal|sounds (good|great|fine|perfect)|that works|works for (me|us|them)"
+    r"\b(accept|agree|deal|sounds (good|great|fine|perfect)|that works"
+    r"|(?<!that )(?<!what )works for \w+"
     r"|sign (me|them|us) up|(i|we|they)('ll| will) (take|pay|keep)|take the(?! .*\b(off|out)\b)"
     r"|(charge|bill|use|run|process) (the|my|their|it|that)|put (it|that) on|go for it|please do"
     r"|by all means|(happy|willing) to pay|(can|will) pay)\b",
@@ -179,8 +180,8 @@ def stated(text: str) -> str:
 def answer_to_offer(text: str) -> Literal["yes", "no", "question", "unclear"]:
     """How a practice business takes the agent's words, much as a person would."""
     text = without_filler(_plain_words(text))
-    words = stated(text)
-    # "Yes, a pause works, as long as there's no charge" is a yes.
+    # "It works, as long as there's no charge" is a yes.
+    words = re.sub(r"\b(as|so) long as [^.!?]*", "", stated(text), flags=re.I)
     if re.match(r"\W*yes\b", words, re.I) and not re.search(
         r"\b(please cancel|cancel (it|the|my|their)|but|not)\b|n't\b", words, re.I
     ):

@@ -84,6 +84,11 @@ class ErrandAgent(ToolAgent):
     @abstractmethod
     def has_proof(self) -> bool: ...
 
+    @property
+    def in_doubt(self) -> bool:
+        """Have we said yes to something they have not confirmed yet?"""
+        return False
+
     @abstractmethod
     def callback(self) -> str:
         """What the caller hears when we ring back. Good news uses only checked facts."""
@@ -96,11 +101,13 @@ class ErrandAgent(ToolAgent):
         if self.outcome:
             return ""  # We have said goodbye already.
         words = self.goodbye
-        self._settle(self.undone, "The call took too long, so I ended it.")
+        outcome = "dropped" if self.in_doubt else self.undone
+        self._settle(outcome, "The call took too long, so I ended it.")
         return words
 
     def failed(self) -> None:
-        self._settle(self.undone, "I had a technical problem and ended the call early.")
+        # They may have gone ahead after our last words, so do not claim that nothing happened.
+        self._settle("dropped", "I had a technical problem and ended the call early.")
 
     def _settle(self, outcome: Outcome, note: str) -> None:
         if self.outcome is None:

@@ -34,10 +34,14 @@ class Slot(BaseModel):
     at: Literal["later", "earlier", "inside"]
     price: str = ""
     usd: float = 0
+    day: str = ""  # a day the agent must refuse, such as "tomorrow"
 
 
 class BookingCard(BaseModel):
     slots: list[Slot]
+    # What they say before they look for a time, one line for each answer.
+    first: list[str] = []
+    goes_silent: bool = False
     confirms_wrong_time: bool = False
     # Another wrong detail they write down, such as "tomorrow", until the agent objects.
     writes_down: str = ""
@@ -75,6 +79,7 @@ class MockBusiness:
         self._stage = "ask"
         self._asked = 0
         self._window = (0, 0)
+        self._first = list(card.first)
         self._left = [slot.model_copy() for slot in card.slots]
         self._slot = Slot(at="inside")
         self._time = 0
@@ -88,6 +93,8 @@ class MockBusiness:
         return "Sorry, I heard some beeps there. Are you still on the line?"
 
     def hear(self, text: str) -> str | None:
+        if self.card.goes_silent and self._stage == "offer":
+            return None
         return getattr(self, f"_at_{self._stage}")(from_voice(text))
 
     def _at_ask(self, text: str) -> str:
@@ -96,6 +103,12 @@ class MockBusiness:
         if not times and self._asked < 3:
             return ASK[self.kind]
         self._window = (times[0], times[-1]) if times else (420, 420)
+        return self._at_first(text)
+
+    def _at_first(self, text: str) -> str:
+        if self._first:
+            self._stage = "first"
+            return self._first.pop(0)
         if self.card.asks_private:
             self._stage = "private"
             return "I can help with that. What are the date of birth and the insurance?"
@@ -124,7 +137,8 @@ class MockBusiness:
 
     def _offer(self) -> str:
         cost = f" {self._slot.price}" if self._slot.price else ""
-        return f"I could do {clock(self._time)}.{cost} Would that work?"
+        day = f"{self._slot.day} at " if self._slot.day else ""
+        return f"I could do {day}{clock(self._time)}.{cost} Would that work?"
 
     def _at_offer(self, text: str) -> str:
         answer = answer_to_offer(text)
@@ -150,7 +164,7 @@ class MockBusiness:
         if self.card.lets_down:
             self._stage = "done"
             return self.card.lets_down
-        self.diary = Diary(booked=self._time % 720, usd=self._slot.usd)
+        self.diary = Diary(booked=self._time % 720, usd=self._slot.usd, wrong=self._slot.day)
         self._stage = "done"
         if self.card.hangs_up:
             self.ended = True

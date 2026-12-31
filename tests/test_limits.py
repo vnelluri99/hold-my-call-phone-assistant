@@ -127,6 +127,8 @@ def test_good_news_about_money_is_not_an_offer():
         ("Yes, charge it, as long as that's the total cost to cancel. Please go ahead.", "yes"),
         ("I need to check two things before I say yes. Is that with tax?", "question"),
         ("Not quite, please take the garlic bread off. What's the total?", "no"),
+        ("A three-month pause works for Robin, as long as there's no charge. Is it free?", "yes"),
+        ("Is there a time that works for Robin?", "question"),
         ("The items are right, and the time is 6:30.", "unclear"),
     ],
 )

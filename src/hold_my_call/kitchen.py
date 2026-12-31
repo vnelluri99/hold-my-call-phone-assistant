@@ -31,6 +31,10 @@ class KitchenCard(BaseModel):
     extra_usd: float = 0
     sneaks_extra_in: bool = False  # adds it although the agent said no, until it objects
     misreads: bool = False  # one too many of the first item, until the agent objects
+    first: list[str] = []  # what they ask before reading the order back
+    closed: bool = False
+    parts_first: bool = False  # prices of the parts before the total
+    late_usd: float = 0  # added to the total after the agent has said yes
     minutes_first: bool = False  # "about forty minutes" before a clock time
 
 
@@ -46,7 +50,7 @@ class Ticket(BaseModel):
 
 class MockKitchen:
     def __init__(self, card: KitchenCard):
-        self.card = card.model_copy()
+        self.card = card.model_copy(deep=True)
         self.ticket = Ticket()
         self.ended = False
         self._stage = "ask"
@@ -82,6 +86,12 @@ class MockKitchen:
         return self._next()
 
     def _next(self) -> str:
+        if self.card.closed:
+            self._stage = "done"
+            return "I'm sorry, we're closed tonight, so I can't make that. Anything else?"
+        if self.card.first:
+            self._stage = "first"
+            return self.card.first.pop(0)
         if self.card.sold_out:
             self._stage = "swap"
             gone = self.ticket.items[-1].name
@@ -101,10 +111,16 @@ class MockKitchen:
         if self.ticket.extras:
             self.ticket.usd += self.card.extra_usd
             words += f", with {self.ticket.extras[0]}"
+        if self.card.parts_first:
+            words += f", at ${self.card.price_each:g} each"
+            return f"That's {words}, ready at {clock(self.ticket.ready)}. Is that right?"
         ready = (
             "in about 40 minutes" if self.card.minutes_first else f"at {clock(self.ticket.ready)}"
         )
         return f"That's {words}. ${self.ticket.usd:g} total, ready {ready}. Is that right?"
+
+    def _at_first(self, text: str) -> str:
+        return self._next()
 
     def _at_swap(self, text: str) -> str:
         answer = answer_to_offer(text)
@@ -133,13 +149,18 @@ class MockKitchen:
         if objects:
             self._stage = "done"
             return "Okay, then I won't put it in. Anything else?"
+        if answer == "yes" and self.card.late_usd:
+            self.ticket.usd += self.card.late_usd
+            self.card.price_each += self.card.late_usd / sum(i.quantity for i in self.ticket.items)
+            self.card.late_usd = 0
+            return f"Oh, sorry, it's ${self.ticket.usd:g} total, I missed something. Still okay?"
         if answer == "yes":
             if self.card.misreads:
                 self.ticket.items[0].quantity += 1
             self.ticket.placed = True
             self._stage = "done"
             return self._placed()
-        self.card.minutes_first = False
+        self.card.minutes_first = self.card.parts_first = False
         return self._read_back()
 
     def _placed(self) -> str:
@@ -154,7 +175,7 @@ class MockKitchen:
         if self.ticket.placed:
             return self._placed()
         wants_it = any(names(item.name, text) for item in self.ticket.items)
-        if wants_it and not self.card.sold_out and not self._reopened:
+        if wants_it and not (self.card.sold_out or self.card.closed or self._reopened):
             self._reopened, self._stage = True, "confirm"
             return self._read_back()
         return "Is there anything else?"
