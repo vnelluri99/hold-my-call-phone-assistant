@@ -8,8 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from .booking import TAKES_IT, Kind
-from .limits import sounds_like_agreement, sounds_like_refusal
+from .booking import Kind
+from .limits import answer_to_offer, sounds_like_refusal
 from .speech import from_voice
 from .times import times_in
 
@@ -79,6 +79,7 @@ class MockBusiness:
         self._slot = Slot(at="inside")
         self._time = 0
         self._late_cost = bool(card.late_cost)
+        self._reopened = False
 
     def answer(self) -> str:
         return GREETINGS[self.kind]
@@ -126,12 +127,11 @@ class MockBusiness:
         return f"I could do {clock(self._time)}.{cost} Would that work?"
 
     def _at_offer(self, text: str) -> str:
-        if "?" in text and not sounds_like_refusal(text) and not TAKES_IT.search(text):
+        answer = answer_to_offer(text)
+        if answer == "question":
             cost = self._slot.price or "There is no charge to book."
             return f"It would be {clock(self._time)}. {cost} Shall I book it?"
-        if sounds_like_refusal(text) or not (
-            sounds_like_agreement(text) or TAKES_IT.search(text) or times_in(text)
-        ):
+        if answer == "no" or (answer == "unclear" and not times_in(text)):
             return self._next_slot("Okay. ")
         if self._late_cost:
             self._late_cost = False
@@ -140,7 +140,7 @@ class MockBusiness:
         return self._book()
 
     def _at_late(self, text: str) -> str:
-        if sounds_like_refusal(text) or not sounds_like_agreement(text):
+        if answer_to_offer(text) != "yes":
             self._stage = "done"
             return "Then I can't hold it, sorry. Anything else?"
         self._slot.usd += self.card.late_usd
@@ -184,4 +184,8 @@ class MockBusiness:
             return "Goodbye."
         if self.diary.booked is not None:
             return self._confirm()
+        if "?" in text and self._time and not self.card.lets_down and not self._reopened:
+            # They are still asking, so go back to the last time on offer, once.
+            self._reopened, self._stage = True, "offer"
+            return self._offer()
         return "Is there anything else?"

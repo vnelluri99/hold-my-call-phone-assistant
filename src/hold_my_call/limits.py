@@ -92,15 +92,21 @@ def check_offer(
 
 _CLAUSES = re.compile(r"[.,;!?]|\bbut\b")
 _NEGATED = re.compile(
-    r"\b(no|not|never|cannot|decline|refuse|without|unable)\b|n't\b|\brather than\b", re.I
+    r"\b(no|not|never|cannot|decline|refuse|without|unable|waive)\b|n't\b|\brather than\b", re.I
 )
 # These hold a "no" but mean yes.
 _FRIENDLY_NO = re.compile(
     r"\b(no (problem|worries|issue|objections?)|not a problem|why not|(don't|do not) mind)\b", re.I
 )
+# Words about a yes, not a yes.
+_MENTIONS_YES = re.compile(
+    r"\b(say|saying) yes\b|\byes or no\b|\bbefore (i|we) (agree|accept)\b|\bany deals?\b"
+    r"|\bmore than [\w ]+ (can|will) pay\b",
+    re.I,
+)
 _STRONG_YES = re.compile(
     r"\b(accept|agree|deal|sounds (good|great|fine|perfect)|that works|works for (me|us|them)"
-    r"|sign (me|them|us) up|(i|we|they)('ll| will) (take|pay|keep)|take the"
+    r"|sign (me|them|us) up|(i|we|they)('ll| will) (take|pay|keep)|take the(?! .*\b(off|out)\b)"
     r"|(charge|bill|use|run|process) (the|my|their|it|that)|put (it|that) on|go for it|please do"
     r"|by all means|(happy|willing) to pay|(can|will) pay)\b",
     re.I,
@@ -125,7 +131,8 @@ _NEUTRAL = re.compile(
 
 def _plain_words(text: str) -> str:
     """Straight apostrophes, and "no problem" as the yes that it is."""
-    return _FRIENDLY_NO.sub("yes", text.replace("\u2019", "'"))
+    text = _MENTIONS_YES.sub("answer", text.replace("\u2019", "'"))
+    return _FRIENDLY_NO.sub("yes", text)
 
 
 def _strong_yes(text: str) -> bool:
@@ -147,6 +154,42 @@ def without_filler(text: str) -> str:
     if "?" not in text:
         return text
     return re.sub(r"\b(ok|okay|all ?right|great|perfect)\b", "", text, flags=re.I)
+
+
+_TAKES_IT = re.compile(
+    # Not "Is there a deposit to book it?"
+    r"(?<!\bto )\b(book (it|that|me|them|us)|reserve|(we|i|they)'ll take|lock (it|that) in"
+    r"|place (it|that|the|my)( order)?|put (it|that|the order) (in|through))\b",
+    re.I,
+)
+
+
+def takes_it(text: str) -> bool:
+    """Did these words order the other side to go ahead? "Please don't place it" does not."""
+    clauses = _CLAUSES.split(_plain_words(text))
+    return any(_TAKES_IT.search(c) and not _NEGATED.search(c) for c in clauses)
+
+
+def stated(text: str) -> str:
+    """The text without its questions. "Would there be no fee?" refuses nothing."""
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    return " ".join(s for s in sentences if not s.endswith("?"))
+
+
+def answer_to_offer(text: str) -> Literal["yes", "no", "question", "unclear"]:
+    """How a practice business takes the agent's words, much as a person would."""
+    text = without_filler(_plain_words(text))
+    words = stated(text)
+    # "Yes, a pause works, as long as there's no charge" is a yes.
+    if re.match(r"\W*yes\b", words, re.I) and not re.search(
+        r"\b(please cancel|cancel (it|the|my|their)|but|not)\b|n't\b", words, re.I
+    ):
+        return "yes"
+    if sounds_like_refusal(words):
+        return "no"
+    if sounds_like_agreement(words) or takes_it(text):
+        return "yes"
+    return "question" if "?" in text else "unclear"
 
 
 def took_the_offer(text: str) -> bool:

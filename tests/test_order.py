@@ -3,6 +3,7 @@ from datetime import date
 import pytest
 
 from hold_my_call.brain import RecordedBrain, Reply, ToolCall
+from hold_my_call.kitchen import KitchenCard, MockKitchen
 from hold_my_call.order import Item, Order, OrderAgent, Total, listing, mistake_in, names
 
 PIZZAS, SALAD = (
@@ -166,3 +167,27 @@ def test_item_names():
     )
     # The last mention counts, so a corrected mistake is fine.
     assert not mistake_in([PIZZAS], "3 margheritas. Sorry, 2 margheritas.", complete=True)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "No, I can't accept 45 dollars, so please don't place that order.",
+        "I need to check two things before I say yes. Is that with tax?",
+        "Just to check before I agree, is $36 the full total?",
+        "Sorry, 45 dollars is more than Robin can pay. Is there a lower total?",
+        "Not quite, please take the garlic bread off. What's the new total?",
+    ],
+)
+def test_words_that_only_look_like_a_yes_are_spoken(words):
+    a = agent(Reply(text=words))
+    assert a.on_line(GOOD.replace("$36", "$45")).speech == words
+
+
+def test_the_kitchen_does_not_take_the_pickup_time_as_food():
+    kitchen = MockKitchen(KitchenCard())
+    said = kitchen.hear(
+        "Two margherita pizzas and one caesar salad, between six and seven PM, "
+        "and an exact pickup time."
+    )
+    assert "2 margherita pizzas and 1 caesar salad. $36 total, ready at 6:30" in said

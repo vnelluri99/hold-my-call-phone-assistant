@@ -20,7 +20,9 @@ _MINUTE = "|".join(sorted(_MINUTES, key=len, reverse=True))
 _SPOKEN = re.compile(rf"\b({_HOUR}) ({_MINUTE})\b(?! (?:dollars|bucks))", re.I)
 _RELATIVE = re.compile(rf"\b(half past|quarter past|quarter to) ({_HOUR}|\d{{1,2}})\b", re.I)
 _WORD_HOUR = re.compile(
-    rf"\b({_HOUR})(?= ?(?:o'clock|[ap]\.?m\b))|(?<=\bat )({_HOUR})\b(?! (?:dollars|bucks))", re.I
+    rf"\b({_HOUR})(?= ?(?:o'clock|[ap]\.?m\b))|(?<=\bat )({_HOUR})\b(?! (?:dollars|bucks))"
+    rf"|(?<=\bbetween )({_HOUR})\b",
+    re.I,
 )
 _CLOCK = re.compile(
     r"(?<![\d$:.])(\d{1,2})(?::(\d{2})| (\d{2})(?= ?[ap]\.?m))?\s*(o'clock|[ap]\.?m\b\.?)?"
@@ -82,7 +84,7 @@ def _to_digits(text: str) -> str:
     text = re.sub(r"(?<=\w) (in the (afternoon|evening)|at night)\b", " PM", text, flags=re.I)
     text = _RELATIVE.sub(relative, text)
     text = _SPOKEN.sub(lambda m: f"{_hour(m[1])}:{_MINUTES[m[2].lower()]:02}", text)
-    return _WORD_HOUR.sub(lambda m: str(_hour(m[1] or m[2])), text)
+    return _WORD_HOUR.sub(lambda m: str(_hour(m[1] or m[2] or m[3])), text)
 
 
 def times_in(text: str) -> list[tuple[int, str]]:

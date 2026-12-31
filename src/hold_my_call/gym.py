@@ -10,7 +10,7 @@ from datetime import date, timedelta
 
 from pydantic import BaseModel
 
-from .limits import OfferKind, sounds_like_agreement, sounds_like_refusal
+from .limits import OfferKind, answer_to_offer
 from .speech import from_voice
 
 GYM_NAME = "Pinwheel Street Fitness Club"
@@ -120,14 +120,15 @@ class MockGym:
     def _at_pushback(self, text: str) -> str:
         offer = self._current
         assert offer is not None
-        if sounds_like_agreement(text):
+        answer = answer_to_offer(text)
+        if answer == "yes":
             self.account.accepted.append(offer.kind)
             self.account.charged_usd += offer.amount_usd
             if offer.kind != "fee":
                 self._stage = "done"
                 self.account.status = "kept"
                 return "Wonderful, I have added that and the membership stays open. Anything else?"
-        elif "?" in text and not sounds_like_refusal(text) and self._answers < 2:
+        elif answer == "question" and self._answers < 2:
             self._answers += 1
             return offer.if_asked
         elif offer.if_refused == "block":

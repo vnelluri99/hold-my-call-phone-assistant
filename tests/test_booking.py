@@ -90,7 +90,10 @@ def test_costs_add_up_across_lines():
     assert any("$35 in total is over" in e.text for e in a.events)
 
 
-@pytest.mark.parametrize("words", ["Yes, great.", "Book it, please.", "We'll take it.", "Perfect."])
+@pytest.mark.parametrize(
+    "words",
+    ["Yes, great.", "Book it, please.", "We'll take it.", "Can you reserve that?", "Perfect."],
+)
 def test_no_yes_before_approval(words):
     a = agent(Reply(text=words))
     assert a.on_line("I could do 9:30. Would that work?").speech == NOT_CLEARED
@@ -242,7 +245,10 @@ def test_small_talk_does_not_undo_a_booking():
     assert a.outcome == "booked"
 
 
-@pytest.mark.parametrize("words", ["Okay, is there a deposit?", "Great. What does it cost?"])
+@pytest.mark.parametrize(
+    "words",
+    ["Okay, is there a deposit?", "Great. What does it cost?", "Is there a charge to book it?"],
+)
 def test_a_polite_question_is_not_a_yes(words):
     assert agent(Reply(text=words)).on_line("I could do 7.").speech == words
 

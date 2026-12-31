@@ -36,6 +36,9 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 uv run hold-my-call eval --claude
 ```
 
+On December 31, 2026, Claude Opus 5.6 passed all 38 situations in three runs in a row, at about $0.55 a run.
+The other side of those calls follows a script, so real people will be harder.
+
 Add `--model` or `--effort` to compare settings. Transcripts, reply times and Claude's cost go to `reports/`.
 On the phone, the server logs what Claude used for each call.
 Claude Opus 5.6, the default, needs an account with 30-day data retention.

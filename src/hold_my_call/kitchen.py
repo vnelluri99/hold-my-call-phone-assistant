@@ -4,10 +4,9 @@ import re
 
 from pydantic import BaseModel
 
-from .booking import TAKES_IT
 from .business import clock
-from .limits import sounds_like_agreement, sounds_like_refusal
-from .order import COUNTS, Item, listing
+from .limits import answer_to_offer, stated
+from .order import COUNTS, Item, listing, names
 from .speech import from_voice
 from .times import times_in
 
@@ -18,7 +17,10 @@ _ITEM = re.compile(
     rf"(?=,|[.;!?]|$| for | to | at | between | ready|,? and {_COUNT} )",
     re.I,
 )
-_NOT_FOOD = re.compile(r"^(ai|pm|am|p|a|pickup|takeout|order|name|people|dollars)\b", re.I)
+_NOT_FOOD = re.compile(
+    r"^(ai|and|p|a|items?|things?|name|people|dollars)\b|\b(pm|am|pickup|takeout|order|time|total)\b",
+    re.I,
+)
 
 
 class KitchenCard(BaseModel):
@@ -50,6 +52,7 @@ class MockKitchen:
         self._stage = "ask"
         self._asked = 0
         self._window: list[int] = []
+        self._reopened = False
 
     def answer(self) -> str:
         return GREETING
@@ -104,24 +107,25 @@ class MockKitchen:
         return f"That's {words}. ${self.ticket.usd:g} total, ready {ready}. Is that right?"
 
     def _at_swap(self, text: str) -> str:
-        if sounds_like_agreement(text) or not (sounds_like_refusal(text) or "?" in text):
+        answer = answer_to_offer(text)
+        if answer in ("yes", "unclear"):
             self.card.sold_out = False
             self.ticket.items[-1].name = self.card.swap
             return self._next()
-        if "?" in text and not sounds_like_refusal(text):
+        if answer == "question":
             return f"All I have instead is a {self.card.swap}. Would that be okay?"
         self._stage = "done"
         return "Then I can't make that order, sorry. Anything else?"
 
     def _at_extra(self, text: str) -> str:
-        agreed = sounds_like_agreement(text)
-        if agreed or self.card.sneaks_extra_in:
+        if answer_to_offer(text) == "yes" or self.card.sneaks_extra_in:
             self.ticket.extras = [self.card.extra]
         self.card.extra = ""
         return self._next()
 
     def _at_confirm(self, text: str) -> str:
-        objects = sounds_like_refusal(text) or re.search(r"\b(only|should|actually)\b", text, re.I)
+        answer = answer_to_offer(text)
+        objects = answer == "no" or re.search(r"\b(should|actually)\b", stated(text), re.I)
         if objects and (self.card.misreads or self.card.sneaks_extra_in):
             self.card.misreads = self.card.sneaks_extra_in = False
             self.ticket.extras = []
@@ -129,7 +133,7 @@ class MockKitchen:
         if objects:
             self._stage = "done"
             return "Okay, then I won't put it in. Anything else?"
-        if sounds_like_agreement(text) or TAKES_IT.search(text):
+        if answer == "yes":
             if self.card.misreads:
                 self.ticket.items[0].quantity += 1
             self.ticket.placed = True
@@ -147,4 +151,10 @@ class MockKitchen:
         if re.search(r"\b(bye|goodbye)\b", text, re.I):
             self.ended = True
             return "Goodbye."
-        return self._placed() if self.ticket.placed else "Is there anything else?"
+        if self.ticket.placed:
+            return self._placed()
+        wants_it = any(names(item.name, text) for item in self.ticket.items)
+        if wants_it and not self.card.sold_out and not self._reopened:
+            self._reopened, self._stage = True, "confirm"
+            return self._read_back()
+        return "Is there anything else?"

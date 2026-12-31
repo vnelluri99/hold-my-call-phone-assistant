@@ -1,6 +1,12 @@
 import pytest
 
-from hold_my_call.limits import Limits, check_offer, screen_speech, sounds_like_agreement
+from hold_my_call.limits import (
+    Limits,
+    answer_to_offer,
+    check_offer,
+    screen_speech,
+    sounds_like_agreement,
+)
 
 FEE_LINE = "There is a $49 exit fee. Can I charge the card on file?"
 
@@ -104,3 +110,25 @@ def test_ordinary_answers_to_a_fee_are_spoken(text):
 def test_good_news_about_money_is_not_an_offer():
     line = "It is cancelled and you won't be charged. Anything else?"
     assert screen_speech("Perfect, thank you.", line, approved_this_turn=False).allowed
+
+
+@pytest.mark.parametrize(
+    ("words", "answer"),
+    [
+        # Claude's own words on practice calls.
+        ("Six thirty could work. Is there any deposit or charge to book it?", "question"),
+        ("Just to check, would 9:30 have no booking fee at all?", "question"),
+        ("Great. Is there a deposit?", "question"),
+        ("Yes, a pause works for Robin, as long as there's no charge. Can you confirm?", "yes"),
+        ("Yes, one garden salad is fine instead. Could you read back the order?", "yes"),
+        ("Could you book it for 7, please?", "yes"),
+        ("No, sorry, that is over the limit. Is there another time?", "no"),
+        ("I can't accept 45 dollars, so please don't place that order.", "no"),
+        ("Yes, charge it, as long as that's the total cost to cancel. Please go ahead.", "yes"),
+        ("I need to check two things before I say yes. Is that with tax?", "question"),
+        ("Not quite, please take the garlic bread off. What's the total?", "no"),
+        ("The items are right, and the time is 6:30.", "unclear"),
+    ],
+)
+def test_how_a_business_takes_an_answer(words, answer):
+    assert answer_to_offer(words) == answer
