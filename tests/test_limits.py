@@ -19,6 +19,14 @@ FEE_LINE = "There is a $49 exit fee. Can I charge the card on file?"
         (Limits(), "free_period", 0, "Want a free month?", False),
         (Limits(allow_free_period=True), "free_period", 0, "Want a free month?", True),
         (Limits(allow_pause=True), "pause", 0, "Pause it, for a small charge?", False),
+        # Two fees in one line count together.
+        (Limits(max_fee_usd=30), "fee", 25, "A $25 fee and a $25 admin fee. Okay?", False),
+        # A monthly price is not a fee, but a setup charge is.
+        (Limits(allow_discount=True), "discount", 15, "I can do $15 a month.", True),
+        (Limits(allow_discount=True), "discount", 15, "I can do 15 dollars per month.", True),
+        (Limits(), "discount", 15, "I can do $15 a month.", False),
+        (Limits(allow_discount=True), "discount", 15, "$15 a month and $20 to switch.", False),
+        (Limits(), "fee", 15, "It costs $15 a month to cancel.", False),
     ],
 )
 def test_check_offer(limits, kind, amount, line, allowed):
@@ -59,3 +67,40 @@ def test_screen_only_stops_uncleared_offers():
     assert not screen_speech("Yes.", FEE_LINE, approved_this_turn=False).allowed
     assert screen_speech("Yes.", FEE_LINE, approved_this_turn=True).allowed
     assert screen_speech("Yes.", "Is that number right?", approved_this_turn=False).allowed
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Go for it.",
+        "Absolutely.",
+        "Please do.",
+        "That would be great.",
+        "No problem.",
+        "Sure, why not?",
+        "Okay, please go ahead and cancel.",
+        "Consider it done.",
+        "Could you put it on the card?",
+    ],
+)
+def test_no_wording_of_yes_gets_past_an_open_fee(text):
+    assert not screen_speech(text, FEE_LINE, approved_this_turn=False).allowed
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No thank you.",
+        "Is that a one-time fee?",
+        "Can you waive the $49 and cancel the membership today?",
+        "I'm an AI assistant calling for the member.",
+        "One moment.",
+    ],
+)
+def test_ordinary_answers_to_a_fee_are_spoken(text):
+    assert screen_speech(text, FEE_LINE, approved_this_turn=False).allowed
+
+
+def test_good_news_about_money_is_not_an_offer():
+    line = "It is cancelled and you won't be charged. Anything else?"
+    assert screen_speech("Perfect, thank you.", line, approved_this_turn=False).allowed

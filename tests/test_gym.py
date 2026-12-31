@@ -1,6 +1,8 @@
+from datetime import date
+
 import pytest
 
-from hold_my_call.gym import MockGym
+from hold_my_call.gym import MockGym, end_date
 from hold_my_call.scenarios import MEMBER_NUMBER, SCENARIOS
 
 CARDS = {s.name: s.card for s in SCENARIOS}
@@ -52,3 +54,8 @@ def test_any_made_up_number_works_on_the_phone():
     gym = MockGym(CARDS["simple"])
     gym.press("2")
     assert "found the account" in gym.hear("The number is 90210.")
+
+
+def test_the_last_day_is_never_in_the_past():
+    days = [date(2026, 12, 31), date(2027, 1, 31), date(2027, 2, 16), date(2028, 1, 5)]
+    assert [end_date(d) for d in days] == ["January 31", "February 28", "March 31", "February 29"]

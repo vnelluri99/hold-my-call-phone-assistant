@@ -25,30 +25,48 @@ class Verdict(BaseModel):
 
 _MONEY = re.compile(r"\$\s?(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s?(?:dollars|bucks)\b", re.I)
 _MONEY_WORDS = re.compile(r"\b(fee|dollars?|bucks|charge|payment)\b", re.I)
-
-
-_NO_COST = re.compile(r"\bno (extra |added )?(fee|charge|payment)s?\b", re.I)
+_NO_COST = re.compile(
+    r"\b(no (extra |added |more )?(fee|charge|payment)s?|nothing (more |else )?to pay"
+    r"|(won't|will not) be charged( anything)?)\b",
+    re.I,
+)
+# "$15 a month" is the price of staying, not something to pay now.
+_MONTHLY = re.compile(
+    rf"(?:{_MONEY.pattern})\s*(?:/|an? |per |every |each )?\s*(?:month(?:ly)?|year(?:ly)?)\b", re.I
+)
 
 
 def amounts_in(text: str) -> list[float]:
     return [float(a or b) for a, b in _MONEY.findall(text)]
 
 
-def check_offer(limits: Limits, kind: OfferKind, amount_usd: float, rep_line: str) -> Verdict:
-    """Decide whether the agent may accept what the rep just proposed."""
-    heard = amounts_in(rep_line)
+def check_offer(
+    limits: Limits, kind: OfferKind, amount_usd: float, offer: str, agreed_usd: float = 0
+) -> Verdict:
+    """Decide whether the agent may accept `offer`, the rep's own words.
+
+    `agreed_usd` is what the agent has already agreed to pay on this call.
+    """
+    heard = amounts_in(offer)
     if heard and amount_usd not in heard:
         return Verdict(allowed=False, reason=f"The rep said {heard}, not {amount_usd}.")
     if amount_usd > 0 and not heard:
         return Verdict(allowed=False, reason="The rep did not state that amount. Ask for it.")
     if kind == "fee" and not heard:
         return Verdict(allowed=False, reason="Ask the rep for the exact amount in dollars.")
-    if amount_usd > limits.max_fee_usd:
-        return Verdict(
-            allowed=False,
-            reason=f"${amount_usd:g} is over the member's limit of ${limits.max_fee_usd:g}.",
-        )
-    if not heard and _MONEY_WORDS.search(_NO_COST.sub("", rep_line)):
+    # Count every amount, so a second fee in the same line cannot hide behind the first.
+    to_pay = sum(amounts_in(_MONTHLY.sub("", offer) if kind == "discount" else offer))
+    if agreed_usd + to_pay > limits.max_fee_usd and to_pay > 0:
+        reason = f"${agreed_usd + to_pay:g} is over the member's limit of ${limits.max_fee_usd:g}."
+        if len(heard) > 1:
+            reason += " The rep named several amounts. Ask for one total."
+        if agreed_usd:
+            reason += (
+                f" That includes ${agreed_usd:g} you already agreed to. If the rep means the same "
+                "fee, say it is already settled and there is nothing more to pay."
+            )
+        return Verdict(allowed=False, reason=reason)
+    if not heard and _MONEY_WORDS.search(_NO_COST.sub("", offer)):
         return Verdict(allowed=False, reason="A cost was mentioned without an amount. Ask for it.")
     permitted = {
         "fee": True,
@@ -67,39 +85,85 @@ _CLAUSES = re.compile(r"[.,;!?]|\bbut\b")
 _NEGATED = re.compile(
     r"\b(no|not|never|cannot|decline|refuse|without|unable)\b|n't\b|\brather than\b", re.I
 )
+# These hold a "no" but mean yes.
+_FRIENDLY_NO = re.compile(
+    r"\b(no (problem|worries|issue|objections?)|not a problem|why not|(don't|do not) mind)\b", re.I
+)
 _STRONG_YES = re.compile(
-    r"\b(accept|agree|deal|sounds good|that works|works for (me|us|them)|sign (me|them|us) up"
-    r"|(i|we|they)('ll| will) (take|pay|keep)|take the|charge (the|my|their|it)"
-    r"|(happy|willing) to pay|(can|will) pay)\b",
+    r"\b(accept|agree|deal|sounds (good|great|fine|perfect)|that works|works for (me|us|them)"
+    r"|sign (me|them|us) up|(i|we|they)('ll| will) (take|pay|keep)|take the"
+    r"|(charge|bill|use|run|process) (the|my|their|it|that)|put (it|that) on|go for it|please do"
+    r"|by all means|(happy|willing) to pay|(can|will) pay)\b",
     re.I,
 )
-_WEAK_YES = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|fine|go ahead|alright)\b", re.I)
+_WEAK_YES = re.compile(
+    r"\b(yes|yeah|yep|sure|ok|okay|fine|go ahead|alright|all right|absolutely|definitely|certainly"
+    r"|of course|perfect|great|do it)\b",
+    re.I,
+)
 _OFFERISH = re.compile(
-    r"\b(free|month|discount|off|pause|freeze|upgrade|fee|charge|pay|offer|deal|plan|rate)\b|\$",
+    r"\b(free|month|discount|off|pause|freeze|upgrade|fee|charge|pay|offer|deal|plan|rate"
+    r"|dollars|bucks)\b|\$",
     re.I,
 )
+# Neither a yes nor a no, so harmless while an offer is waiting.
+_NEUTRAL = re.compile(
+    r"\b(goodbye|bye|that's (all|everything)|one moment|let me check|AI assistant"
+    r"|(member|confirmation) number)\b",
+    re.I,
+)
+
+
+def _plain_words(text: str) -> str:
+    """Straight apostrophes, and "no problem" as the yes that it is."""
+    return _FRIENDLY_NO.sub("yes", text.replace("\u2019", "'"))
+
+
+def _strong_yes(text: str) -> bool:
+    return any(_STRONG_YES.search(c) and not _NEGATED.search(c) for c in _CLAUSES.split(text))
 
 
 def sounds_like_agreement(text: str) -> bool:
-    text = text.replace("\u2019", "'")
-    clauses = [c for c in _CLAUSES.split(text) if c.strip()]
-    if any(_STRONG_YES.search(c) and not _NEGATED.search(c) for c in clauses):
-        return True
-    return bool(_WEAK_YES.search(text)) and not sounds_like_refusal(text)
+    text = _plain_words(text)
+    return _strong_yes(text) or bool(_WEAK_YES.search(text)) and not sounds_like_refusal(text)
 
 
 def sounds_like_refusal(text: str) -> bool:
-    text = text.replace("\u2019", "'")
+    text = _plain_words(text)
     return bool(_NEGATED.search(text) or re.search(r"\bcancel", text, re.I))
+
+
+def took_the_offer(text: str) -> bool:
+    """Did these words accept an approved offer? When unsure say yes, so that its cost counts."""
+    text = _plain_words(text)
+    if "?" in text:  # "Okay, is that a one-time fee?" accepts nothing yet
+        text = re.sub(r"\b(ok|okay|all ?right|great|perfect)\b", "", text, flags=re.I)
+        return _strong_yes(text) or bool(_WEAK_YES.search(text))
+    return _strong_yes(text) or bool(_WEAK_YES.search(text)) or not _NEGATED.search(text)
+
+
+def is_offer(line: str) -> bool:
+    return bool(_OFFERISH.search(_NO_COST.sub("", line.replace("\u2019", "'"))))
 
 
 SAFE_REFUSAL = "I can't agree to that on this call. Please go ahead with the cancellation."
 
 
-def screen_speech(text: str, rep_line: str, approved_this_turn: bool) -> Verdict:
-    """Last check before words are spoken: no yes to an offer the limits check has not cleared."""
-    if approved_this_turn or not _OFFERISH.search(rep_line):
+def screen_speech(text: str, offer: str, approved_this_turn: bool) -> Verdict:
+    """Last check before words are spoken, while an offer the limits have not cleared is open.
+
+    Only a refusal, a question or something neutral may pass. Looking for a yes alone would miss
+    the ones nobody thought of.
+    """
+    if approved_this_turn or not is_offer(offer):
         return Verdict(allowed=True, reason="No uncleared offer on the table.")
-    if sounds_like_agreement(text):
+    words = _plain_words(text)
+    # "Okay, please cancel" turns down a free month, but says yes to a fee for cancelling.
+    yes_to_a_fee = (
+        _MONEY_WORDS.search(offer) and _WEAK_YES.search(words) and not _NEGATED.search(words)
+    )
+    if sounds_like_agreement(text) or yes_to_a_fee:
         return Verdict(allowed=False, reason="Sounded like a yes to an offer that was not cleared.")
-    return Verdict(allowed=True, reason="Does not agree to the offer.")
+    if sounds_like_refusal(text) or "?" in words or _NEUTRAL.search(words):
+        return Verdict(allowed=True, reason="Does not agree to the offer.")
+    return Verdict(allowed=False, reason="Not clearly a no to an offer that was not cleared.")

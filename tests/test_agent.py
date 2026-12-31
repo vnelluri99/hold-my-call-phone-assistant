@@ -7,7 +7,7 @@ import pytest
 
 from hold_my_call.agent import GymAgent, Request
 from hold_my_call.brain import BrainError, ClaudeBrain, RecordedBrain, Reply, ToolCall, Usage
-from hold_my_call.limits import SAFE_REFUSAL
+from hold_my_call.limits import SAFE_REFUSAL, Limits
 
 FEE_LINE = "There is a $49 exit fee. Can I charge the card on file?"
 
@@ -16,8 +16,8 @@ def call(name, **inputs):
     return ToolCall(id=f"t_{name}", name=name, input=inputs)
 
 
-def agent(*replies):
-    request = Request(member_name="Robin Vale", member_number="44172093")
+def agent(*replies, limits=None):
+    request = Request(member_name="Robin Vale", member_number="44172093", limits=limits or Limits())
     return GymAgent(request, RecordedBrain(list(replies)))
 
 
@@ -131,10 +131,10 @@ def test_connection_lost_mid_reply_is_a_brain_error():
 
 def test_proof_in_hand_survives_a_dropped_line():
     a = agent(
-        Reply(tool_calls=[call("record_proof", confirmation_number="PW-1", end_date="May 1")]),
+        Reply(tool_calls=[call("record_proof", confirmation_number="PW-100", end_date="May 1")]),
         Reply(text="Thank you."),
     )
-    a.on_line("Your confirmation number is PW-1, and the last day is May 1.")
+    a.on_line("Your confirmation number is PW-100, and the last day is May 1.")
     a.dropped()
     assert a.outcome == "cancelled"
 
@@ -208,3 +208,52 @@ def test_a_goodbye_is_spoken_even_if_they_are_talking():
 
 def test_the_agent_is_told_not_to_guess_gender():
     assert "Never guess the member's gender" in agent()._system
+
+
+@pytest.mark.parametrize(
+    ("line", "number", "day"),
+    [
+        ("We don't give a confirmation number, it ends today.", "number", "today"),
+        ("Your confirmation number comes later. It ends January 31.", "January 31", "January 31"),
+        ("For the confirmation on member number 44172093, it ends May 1.", "44172093", "May 1"),
+        ("No confirmation until the $4900 is paid by May 1.", "4900", "May 1"),
+        ("I moved it to locker 58213. It ends May 1.", "58213", "May 1"),
+        ("Your confirmation number is PW-58213. It ends soon.", "PW-58213", "soon"),
+    ],
+)
+def test_only_a_real_code_and_date_count_as_proof(line, number, day):
+    a = agent(
+        Reply(tool_calls=[call("record_proof", confirmation_number=number, end_date=day)]),
+        Reply(text="Do you have a confirmation number?"),
+    )
+    a.on_line(line)
+    a.dropped()
+    assert a.outcome == "dropped"
+
+
+def test_an_offer_stays_open_until_it_is_answered():
+    a = agent(Reply(text="Is that a one-time fee?"), Reply(text="Yes, that is fine."))
+    a.on_line(FEE_LINE)
+    assert a.on_line("It is. Is that okay?").speech == SAFE_REFUSAL
+    a = agent(Reply(text="No, thank you. Please cancel it."), Reply(text="Yes, that's right."))
+    a.on_line(FEE_LINE)
+    assert a.on_line("I have member number 44172093. Is that right?").speech == "Yes, that's right."
+
+
+def approve(kind, amount):
+    return Reply(tool_calls=[call("request_approval", kind=kind, amount_usd=amount)])
+
+
+def test_fees_add_up_over_the_call():
+    yes = Reply(text="Yes, the member accepts that.")
+    fee = "There is a $25 processing fee. Can I charge it?"
+    a = agent(approve("fee", 25), yes, approve("fee", 25), yes, limits=Limits(max_fee_usd=30))
+    assert a.on_line(fee).speech == yes.text
+    assert a.on_line("And a $25 admin fee. Can I charge it?").speech == SAFE_REFUSAL
+
+
+def test_asking_about_an_approved_fee_does_not_use_it_up():
+    question, yes = Reply(text="Okay, is that a one-time fee?"), Reply(text="Yes, that's fine.")
+    fee = "There is a $25 fee. Can I charge it?"
+    a = agent(approve("fee", 25), question, approve("fee", 25), yes, limits=Limits(max_fee_usd=30))
+    assert [a.on_line(fee).speech, a.on_line(fee).speech] == [question.text, yes.text]

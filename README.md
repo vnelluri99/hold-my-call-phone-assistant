@@ -72,13 +72,13 @@ acceptable. Then plain code, not the model, enforces them.
 
 | Check | What it does |
 | --- | --- |
-| Offers | The agent must ask before accepting anything. Code compares it with your limits and with the amount the rep actually said. |
-| Speech | Each sentence is checked before it is spoken. Words that sound like a yes to an uncleared offer are replaced. |
-| Proof | A cancellation counts only with a confirmation number the rep really gave. |
+| Offers | The agent must ask before accepting anything. Code compares it with your limits and with the amounts the rep actually said. Fees add up over the call. |
+| Speech | Each sentence is checked before it is spoken. Until an offer is cleared, only a no, a question or a neutral line may be spoken. |
+| Proof | A cancellation counts only with a confirmation number and a date the rep really gave. |
 | Consent | The request is read back, and only a clear yes starts the gym call and the callback. |
 | Dialing | Only the mock gym and a caller who agreed to a callback can be phoned. US numbers only, with a daily spending cap. |
 
-The speech check matches common phrases, so unusual wording could slip past it. The spending cap uses
+The speech check works on phrases, so a yes disguised as a question could still slip past it. The spending cap uses
 an estimate per call, not Twilio's bill.
 
 ## Where things are

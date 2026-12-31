@@ -4,7 +4,9 @@ The rep is rule-based on purpose. The same card gives the same pushback every ti
 own account record says what really happened, whatever the agent claims afterwards.
 """
 
+import calendar
 import re
+from datetime import date, timedelta
 
 from pydantic import BaseModel
 
@@ -17,7 +19,13 @@ MENU = (
     "For membership and cancellations, press 2. For anything else, press 3."
 )
 CONFIRMATION = "PW-58213"
-END_DATE = "January 31"
+
+
+def end_date(today: date) -> str:
+    """The end of next month, so the date never lies in the past."""
+    next_month = today.replace(day=28) + timedelta(days=4)
+    last = calendar.monthrange(next_month.year, next_month.month)[1]
+    return f"{next_month:%B} {last}"
 
 
 class Pushback(BaseModel):
@@ -52,6 +60,7 @@ class MockGym:
         self.member_number = member_number
         self.account = Account()
         self.ended = False
+        self._end_date = end_date(date.today())
         self._stage = "menu"
         self._pushbacks = list(card.pushbacks)
         self._current: Pushback | None = None
@@ -152,4 +161,4 @@ class MockGym:
         return "Is there anything else?"
 
     def _proof(self) -> str:
-        return f"Your confirmation number is {CONFIRMATION}, and the last day is {END_DATE}."
+        return f"Your confirmation number is {CONFIRMATION}, and the last day is {self._end_date}."
