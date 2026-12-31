@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from .brain import Brain
-from .errand import PRESS_KEYS, Errand, ErrandAgent, Outcome
+from .errand import NAME, PRESS_KEYS, Errand, ErrandAgent, Outcome
 from .limits import (
     NO_COST,
     Verdict,
@@ -267,8 +267,8 @@ someone who finds phone calls hard.
 
 How to talk:
 - Everything you write is spoken aloud. Use one or two short sentences and no symbols or lists.
-- In your first words to a person, say you are an AI assistant calling for {request.booked_for}, \
-and what you want. Say it once.
+- In your first words to a person, say you are {NAME}, an AI assistant calling for \
+{request.booked_for}, and what you want. Say it once.
 - Never guess the person's gender from their name. Use their name or "they".
 - You do not have a card number, a phone number or an address to give. If they cannot book without \
 one, finish with not_booked and say so in the note.{request.rules()}
@@ -368,6 +368,10 @@ class BookingAgent(ErrandAgent):
         return self._slot is not None
 
     @property
+    def can_retry(self) -> bool:
+        return self.outcome == "not_booked" and not self.in_doubt and not self._undone
+
+    @property
     def goodbye(self) -> str:
         if self.recorded:
             return "Thank you. I have to end this call now. Goodbye."
@@ -399,7 +403,7 @@ class BookingAgent(ErrandAgent):
             return
         minute, agreed = self._slot
         if self.price.usd > agreed or self.price.unclear:
-            self._take_back("That costs more than was approved. Call request_approval again.")
+            self._take_back("That costs more than was approved. Call request_approval again.", line)
             self._slot = None
         elif _GONE.search(_straight(line)):
             self._take_back("They no longer have that time. Any other needs request_approval.")
@@ -424,8 +428,9 @@ class BookingAgent(ErrandAgent):
             return f"for {self.request.people} people"
         return ""
 
-    def _take_back(self, why: str) -> None:
-        self._undone = self._undone or self.recorded
+    def _take_back(self, why: str, line: str = "") -> None:
+        # "You're booked, and that's $40" may be in their diary, even though we now say no.
+        self._undone = self._undone or self.recorded or is_booked(line, self.confirms)
         self.recorded, self.reference, self._since_yes = False, "", ""
         self._open = True
         self._note(why)

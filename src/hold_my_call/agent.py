@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from .brain import Brain
-from .errand import PRESS_KEYS, Errand, ErrandAgent, Outcome
+from .errand import NAME, PRESS_KEYS, Errand, ErrandAgent, Outcome
 from .limits import (
     IN_WORDS,
     SAFE_REFUSAL,
@@ -141,7 +141,8 @@ The member would accept instead of cancelling: {", ".join(allowed) or "nothing"}
 
 How to talk:
 - Everything you write is spoken aloud. Use one or two short sentences and no symbols or lists.
-- In your first words to a person, say you are an AI assistant calling for the member. Say it once.
+- In your first words to a person, say you are {NAME}, an AI assistant calling for the member. \
+Say it once.
 - Never guess the member's gender from their name. Call them by name, "the member" or "they".
 - Check any name or number the rep reads back. If it is wrong, say the right one.
 - Be polite and firm. Say a clear no to offers outside the limits and return to the cancellation.

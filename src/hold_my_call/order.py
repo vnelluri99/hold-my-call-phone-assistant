@@ -234,7 +234,7 @@ class OrderAgent(BookingAgent):
     def _weigh(self, line: str) -> None:
         if _SOLD_OUT.search(line.replace("\u2019", "'")):
             if self._slot:
-                self._take_back("Something is sold out. The order needs approval again.")
+                self._take_back("Something is sold out. The order needs approval again.", line)
                 self._slot = None
             # Whatever they read back before no longer stands.
             self._read_back = self._offered = ""

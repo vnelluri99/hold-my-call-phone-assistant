@@ -20,7 +20,9 @@ from twilio.twiml.voice_response import Connect, VoiceResponse
 from .brain import Brain, ClaudeBrain
 from .calls import FIRST_CALL_USD, Job, PhoneError, Switchboard, mask
 from .dialing import DialPolicy, DialRefused, is_us_number
+from .errand import NAME
 from .errands import agent_for, business_for
+from .follow_up import FollowUpAgent
 from .intake import GREETING, IntakeAgent
 from .live import LIVE_PAGE, PAGE_HEADERS, GuessLimit, sample_view
 from .relay import AgentParty, GymParty, Timing, receive_setup, run_call
@@ -31,10 +33,10 @@ log = logging.getLogger(__name__)
 
 # Words that phone lines garble, for Twilio to listen for.
 HINTS = (
-    "Hold My Call, demo, gym membership, member number, cancel, confirmation number, free month, "
-    "exit fee, table for two, deposit, plumber, leaking, no fee, no deposit, Pinwheel Street, "
-    "Olive Lantern, Cedar Street Plumbing, doctor, dentist, appointment, new patient, "
-    "pickup order, margherita, Corner Slice, Maple Family Clinic, Bright Street Dental"
+    f"{NAME}, Hold My Call, demo, gym membership, member number, cancel, confirmation number, "
+    "free month, exit fee, table for two, deposit, plumber, leaking, no fee, no deposit, "
+    "Pinwheel Street, Olive Lantern, Cedar Street Plumbing, doctor, dentist, appointment, "
+    "new patient, pickup order, margherita, Corner Slice, Maple Family Clinic, Bright Street Dental"
 )
 LIMIT_REACHED = "Sorry, this demo has reached its limit for today. Please try again tomorrow."
 
@@ -157,7 +159,12 @@ def create_app(
         return await receive_setup(ws)
 
     def relay(
-        path: str, voice: str, greeting: str | None = None, sent: dict | None = None, **options
+        path: str,
+        voice: str,
+        greeting: str | None = None,
+        sent: dict | None = None,
+        pause: int = 0,
+        **options,
     ) -> Response:
         connect = Connect()
         element = connect.conversation_relay(
@@ -175,6 +182,8 @@ def create_app(
         for name, value in (sent or {}).items():
             element.parameter(name=name, value=value)
         response = VoiceResponse()
+        if pause:
+            response.pause(length=pause)
         response.append(connect)
         return xml(response)
 
@@ -224,10 +233,21 @@ def create_app(
 
     @app.post("/voice/callback/{job_id}")
     def callback(job_id: str, form: Form) -> Response:
-        message = for_voice(find(job_id).callback)
+        job = find(job_id)
+        if job.can_retry:
+            # Their "Hello?" must not cut the news short, so it cannot be interrupted.
+            return relay(
+                "/ws/callback",
+                settings.agent_voice,
+                for_voice(FollowUpAgent.greeting(job.agent)),
+                sent={"job": job.id},
+                pause=1,
+                welcome_greeting_interruptible="none",
+            )
+        message = for_voice(job.callback)
         response = VoiceResponse()
         response.pause(length=1)
-        say(response, f"This is Hold My Call, your AI assistant. {message}")
+        say(response, f"This is {NAME}, your AI assistant. {message}")
         response.pause(length=1)
         say(response, f"Once more. {message} Goodbye.")
         return xml(response)
@@ -285,6 +305,28 @@ def create_app(
             await run_call(ws, AgentParty(agent), timing, GREETING)
         finally:
             log.info("Claude on the first call: %s", agent.usage)
+
+    @app.websocket("/ws/callback")
+    async def callback_ws(ws: WebSocket) -> None:
+        if (setup := await accept(ws)) is None:
+            return
+        job = switchboard.jobs.get(setup.get("customParameters", {}).get("job", ""))
+        if job is None or not job.can_retry:
+            await ws.close(1008)
+            return
+        agent = FollowUpAgent(
+            job.agent,
+            new_brain(),
+            lambda request: switchboard.start(job.caller, request),
+            spoken_address(settings.public_host),
+            now=lambda: datetime.now(ZoneInfo(settings.time_zone)),
+        )
+        try:
+            await run_call(
+                ws, AgentParty(agent), settings.timing, FollowUpAgent.greeting(job.agent)
+            )
+        finally:
+            log.info("Claude on the callback: %s", agent.usage)
 
     @app.websocket("/ws/gym")
     async def gym_ws(ws: WebSocket) -> None:

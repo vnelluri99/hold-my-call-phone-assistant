@@ -11,14 +11,14 @@ from .agent import Request
 from .booking import CLOCK, MEDICAL, Booking
 from .booking import Kind as BookingKind
 from .brain import Brain
-from .errand import CONSENT, Errand
+from .errand import CONSENT, NAME, Errand
 from .errands import Kind, sample
 from .limits import Limits, sounds_like_agreement
 from .order import MOST_ITEMS, Item, Order, names
 from .tool_agent import AgentTurn, Say, ToolAgent, plain, say_nothing, tool
 
 GREETING = (
-    "Hi, this is Hold My Call. I'm an AI assistant that makes phone calls for you. "
+    f"Hi, I'm {NAME}, an AI assistant that makes phone calls for you. "
     "I can cancel a gym membership, book a table, a plumber, or a doctor or dentist appointment, "
     "or order food for pickup. "
     "This is a demo, so I only call our own practice businesses. "
@@ -28,8 +28,8 @@ DAYS_AHEAD = 90
 
 
 def system_prompt(now: datetime) -> str:
-    return f"""You are an AI assistant on a live phone call. You make phone calls for people \
-who find them hard. You can do five things:
+    return f"""You are {NAME}, an AI assistant on a live phone call. You make phone calls for \
+people who find them hard. You can do five things:
 
 1. Cancel a gym membership. Find out the name on it, the member number, the most they will pay to \
 cancel, and whether they would take a free period, a discount or a pause instead. Then call \

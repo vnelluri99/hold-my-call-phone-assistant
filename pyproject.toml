@@ -43,4 +43,5 @@ markers = [
     "brains(brain): who plays the agent on the outgoing call",
     "timing(**changes): call timing that differs from the other tests",
     "first_call(reply): what the agent proposes on the first call",
+    "second_call(reply): what the agent proposes on the callback",
 ]

@@ -7,6 +7,7 @@ works. It says nothing about how well Claude handles the calls.
 import re
 
 from .brain import OnText, Reply, ToolCall
+from .errand import NAME
 from .limits import amounts_in
 from .scenarios import MEMBER_NAME, MEMBER_NUMBER
 from .times import times_in
@@ -63,7 +64,7 @@ class OfflineBrain:
             return Reply(text="Hello, are you still there?")
         if "name and member number" in line:
             return Reply(
-                text="Hi, I'm an AI assistant calling for a member. "
+                text=f"Hi, I'm {NAME}, an AI assistant calling for a member. "
                 f"The name is {MEMBER_NAME}, number {MEMBER_NUMBER}."
             )
         if "I have member number" in line and MEMBER_NUMBER not in line:
@@ -121,7 +122,7 @@ class OfflineBrain:
             return self._finish("not_booked", "Nothing they had fitted.", "Thank you. Goodbye.")
         what = system.split("\nBook: ")[1].splitlines()[0]
         return Reply(
-            text=f"Hi, I'm an AI assistant calling for {MEMBER_NAME}. "
+            text=f"Hi, I'm {NAME}, an AI assistant calling for {MEMBER_NAME}. "
             f"I'd like to book {what.split('.')[0]} {window}."
         )
 
@@ -163,7 +164,7 @@ class OfflineBrain:
         ):
             return self._finish("not_booked", "They could not do the order.", "Goodbye.")
         return Reply(
-            text=f"Hi, I'm an AI assistant calling for {MEMBER_NAME}. "
+            text=f"Hi, I'm {NAME}, an AI assistant calling for {MEMBER_NAME}. "
             f"I'd like to order {items} for pickup {window}."
         )
 

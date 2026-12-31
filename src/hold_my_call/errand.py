@@ -11,6 +11,7 @@ from .tool_agent import AgentTurn, ToolAgent, tool
 
 Outcome = Literal["cancelled", "kept", "needs_member", "booked", "not_booked", "dropped"]
 CONSENT = "may I call you back"
+NAME = "Callie"  # what the assistant calls itself on every call
 
 
 class Errand(BaseModel):
@@ -87,6 +88,11 @@ class ErrandAgent(ToolAgent):
     @property
     def in_doubt(self) -> bool:
         """Have we said yes to something they have not confirmed yet?"""
+        return False
+
+    @property
+    def can_retry(self) -> bool:
+        """Is it certain that nothing was agreed, so that another call could not double it?"""
         return False
 
     @abstractmethod

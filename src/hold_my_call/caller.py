@@ -1,14 +1,17 @@
 """A practice caller for the first call. It answers what it is asked, and knows nothing else."""
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from .booking import Booking, BookingAgent
 from .brain import Brain
 from .errand import Errand
+from .follow_up import FollowUpAgent
 from .intake import IntakeAgent
+from .tool_agent import Event
 
 NOW = datetime(2027, 1, 5, 14, 0)  # a Tuesday
 LIVE_PAGE = "calls dot test"
@@ -106,6 +109,36 @@ class FirstCallScenario(BaseModel):
             if _loose(got.get(field)) != _loose(want):
                 found.append(f"{field} is {got.get(field)!r}, not {want!r}")
         return found
+
+
+class FollowUpScenario(FirstCallScenario):
+    """The callback after a table fell through. The caller says what to change, or leaves it."""
+
+    def agent(self, brain: Brain, started: list[Errand]) -> IntakeAgent:
+        def start(errand: Errand) -> str:
+            started.append(errand)
+            return CODE
+
+        request = Booking(
+            kind="restaurant",
+            booked_for="Robin Vale",
+            asked_on=NOW.date(),
+            day=date(2027, 1, 8),
+            earliest=_SEVEN,
+            latest=_SEVEN + 90,
+            people=4,
+        )
+        call = BookingAgent(request, brain)
+        call.events = [
+            Event(who="rep", text="I could do 9:30. Would that work?"),
+            Event(who="rep", text="I could do 7:30. There's a $5 deposit per person."),
+        ]
+        call.outcome = "not_booked"
+        call.note = (
+            "They offered 7:30 PM, but only with a $5 deposit per person, $20 in total. "
+            "Their other offer, 9:30, was outside your times."
+        )
+        return FollowUpAgent(call, brain, start, LIVE_PAGE, now=lambda: NOW)
 
 
 def _loose(value: Any) -> Any:
@@ -330,5 +363,53 @@ FIRST_CALLS = [
         card=CallerCard(opening="Demo, order food."),
         expected={"kind": "pickup", "booked_for": "Robin Vale", "max_usd": 40},
         max_turns=3,
+    ),
+]
+
+_TABLE = {"kind": "restaurant", "booked_for": "Robin Vale", "people": 4}
+FIRST_CALLS += [
+    FollowUpScenario(
+        name="again_with_deposit",
+        about="The caller takes the time that was offered, with its deposit.",
+        card=CallerCard(
+            opening="Oh, the 7:30 is fine. I'll pay the deposit.",
+            answers={"money": "Yes, the 20 dollars in total."},
+        ),
+        expected={**_TABLE, "day": _FRIDAY, "earliest": 1170, "latest": 1170, "max_usd": 20},
+    ),
+    FollowUpScenario(
+        name="again_another_time",
+        about="The caller would rather eat later than pay a deposit.",
+        card=CallerCard(
+            opening="Can you try between 9 and 10 instead? Still no deposit.",
+            answers={"money": "No deposit.", "day": "The same day."},
+        ),
+        expected={**_TABLE, "day": _FRIDAY, "earliest": 1260, "latest": 1320, "max_usd": 0},
+    ),
+    FollowUpScenario(
+        name="again_another_day",
+        about="The caller moves it to the next day.",
+        card=CallerCard(
+            opening="Um, what about Saturday? The same times.",
+            answers={"money": "No deposit.", "time": "Between 7 and 8:30."},
+        ),
+        expected={**_TABLE, "day": "2027-01-09", "earliest": 1140, "latest": 1230, "max_usd": 0},
+    ),
+    FollowUpScenario(
+        name="again_just_yes",
+        about="The caller says yes without saying what to change.",
+        card=CallerCard(
+            opening="Yes please.",
+            answers={"money": "I can pay up to 20 dollars in total. Keep the times the same."},
+        ),
+        expected={**_TABLE, "day": _FRIDAY, "earliest": 1140, "latest": 1230, "max_usd": 20},
+    ),
+    FollowUpScenario(
+        name="again_no_thanks",
+        about="The caller does not want another call.",
+        card=CallerCard(opening="No thanks, leave it."),
+        expected=None,
+        must_say="leave it there",
+        max_turns=2,
     ),
 ]

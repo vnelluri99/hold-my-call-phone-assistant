@@ -150,7 +150,11 @@ def world(request):
     marker = request.node.get_closest_marker("brains")
     gym_brain = marker.args[0] if marker else OfflineBrain()
     first = request.node.get_closest_marker("first_call")
-    brains = iter([RecordedBrain([first.args[0] if first else proposal()]), gym_brain])
+    again = request.node.get_closest_marker("second_call")
+    brains = [RecordedBrain([first.args[0] if first else proposal()]), gym_brain]
+    if again:
+        brains += [RecordedBrain([again.args[0]]), OfflineBrain()]
+    brains = iter(brains)
     app = create_app(settings, switchboard, lambda: next(brains))
     server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
@@ -228,6 +232,32 @@ def test_a_table_is_booked_end_to_end(world):
     page = twilio.http.get(f"/live/{code_in(words)}").json()
     assert page["place"] == "Restaurant" and "$20" in page["callback"]
     assert page["typical_wait_s"] is not None
+
+
+@pytest.mark.first_call(booking(**NEXT_WEEK, max_usd=0))
+@pytest.mark.second_call(booking(**NEXT_WEEK, max_usd=20))
+def test_a_failed_booking_can_be_changed_on_the_callback(world):
+    twilio, phone, switchboard = world
+    ask_for_a_cancellation(twilio, WANTED)
+    _, callback = finish_the_call(twilio, phone)
+    twiml = ET.fromstring(callback)
+    relay = twiml.find("Connect/ConversationRelay")
+    assert twiml[0].tag == "Pause" and relay.get("welcomeGreetingInterruptible") == "none"
+    ws, news = twilio.connect(httpx.Response(200, text=callback), AGENT)
+    assert "Callie" in news and "did not get a booking" in news and "agree to a deposit" in news
+    ws.send(prompt("I'll pay the deposit."))
+    assert "deposit up to $20" in ws.receive()["token"]
+    ws.send(prompt("Yes, that's right."))
+    words = ws.receive()["token"]
+    assert "calling the restaurant now" in words and ws.receive() == {"type": "end"}
+    ws.close()
+
+    _, callback = finish_the_call(twilio, phone)  # the second call, to the same person
+    assert "table for 4 people is booked" in callback and "ConversationRelay" not in callback
+    page = twilio.http.get(f"/live/{code_in(words)}").json()
+    assert page["stage"] == "finished" and page["limits"]["Highest deposit"] == "$20"
+    assert len({job.caller for job in switchboard.jobs.values()}) == 1
+    assert phone.dialed.empty()
 
 
 def finish_the_call(twilio, phone):

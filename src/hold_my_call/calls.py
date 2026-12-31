@@ -20,8 +20,8 @@ log = logging.getLogger(__name__)
 
 # At Twilio's December 2026 US prices: 3 minutes of someone telling us what they want...
 FIRST_CALL_USD = 0.25
-# ...then both ends of a 4-minute call plus a 1-minute callback.
-ESTIMATED_USD = 0.75
+# ...then both ends of a 4-minute call, plus a callback of up to 3 minutes to talk it over.
+ESTIMATED_USD = 1.0
 
 
 class Phone(Protocol):
@@ -48,6 +48,10 @@ class Job:
     @property
     def kind(self) -> Kind:
         return kind_of(self.request)
+
+    @property
+    def can_retry(self) -> bool:
+        return self.agent is not None and self.agent.can_retry
 
     @property
     def stage(self) -> str:
