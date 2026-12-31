@@ -44,12 +44,19 @@ two US numbers: one for the agent and one for the mock gym.
    | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | From the Twilio Console |
    | `AGENT_NUMBER`, `GYM_NUMBER` | Your two numbers, such as `+15125550100` |
    | `DAILY_CAP_USD` | Optional. No new calls once the day's estimate passes it. The default is 5. |
+   | `MAX_CALLS_PER_PERSON` | Optional. Gym calls one caller can start in a day. The default is 3. |
    | `GYM_SITUATION` | Optional. Which script the rep follows. The default is `sales_pitch`. |
 
 3. In the Twilio Console, set each number's "A call comes in" webhook, using POST:
    - Agent number: `https://PUBLIC_HOST/voice/incoming`
    - Gym number: `https://PUBLIC_HOST/voice/gym`
 4. Run `uv run hold-my-call serve` and call the agent number.
+5. To follow the gym call as text, open `https://PUBLIC_HOST/live` and enter the six-digit code the
+   agent reads out. The page hides phone numbers and most of the member number. A code works for a
+   day, and anyone who has it can read that call.
+
+Each full run counts as $0.75 towards the daily cap, so the default allows 6 a day. Raise both limits
+if other people will be testing: `MAX_CALLS_PER_PERSON=20` and `DAILY_CAP_USD=15` allow 20 runs.
 
 Run one server process only. Calls in progress and the day's spending are kept in memory, so a
 restart forgets both.
@@ -62,7 +69,7 @@ acceptable. Then plain code, not the model, enforces them.
 | Check | What it does |
 | --- | --- |
 | Offers | The agent must ask before accepting anything. Code compares it with your limits and with the amount the rep actually said. |
-| Speech | Words that sound like a yes to an uncleared offer are replaced before they are spoken. |
+| Speech | Each sentence is checked before it is spoken. Words that sound like a yes to an uncleared offer are replaced. |
 | Proof | A cancellation counts only with a confirmation number the rep really gave. |
 | Consent | The request is read back, and only a clear yes starts the gym call and the callback. |
 | Dialing | Only the mock gym and a caller who agreed to a callback can be phoned. US numbers only, with a daily spending cap. |
@@ -77,6 +84,7 @@ an estimate per call, not Twilio's bill.
 | `agent.py`, `tool_agent.py` | The gym call: instructions, tools and turn handling |
 | `intake.py` | The first call: takes the request and reads it back |
 | `server.py`, `relay.py`, `calls.py` | Twilio webhooks, one live call, and linking the three calls |
+| `live.py`, `live.html` | The page that shows a gym call as it happens |
 | `speech.py` | Spoken numbers to figures and back |
 | `limits.py`, `dialing.py` | The checks above |
 | `gym.py` | The mock gym's menu, rep and account record |

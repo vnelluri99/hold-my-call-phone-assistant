@@ -21,6 +21,7 @@ class Result(BaseModel):
     outcome: str | None
     turns: int
     slowest_reply_s: float
+    first_words_s: list[float]
     callback: str
     events: list[Event]
 
@@ -31,6 +32,7 @@ def run(scenario: Scenario, brain: Brain) -> Result:
     agent = GymAgent(request, brain)
     line: str | None = gym.answer()
     turns, slowest = 0, 0.0
+    first_words = []
     while turns < MAX_TURNS:
         if gym.ended:
             if line:
@@ -41,6 +43,8 @@ def run(scenario: Scenario, brain: Brain) -> Result:
         turn = agent.on_line(line)
         slowest = max(slowest, time.perf_counter() - started)
         turns += 1
+        if turn.first_words_s is not None:
+            first_words.append(round(turn.first_words_s, 2))
         if turn.hang_up:
             break
         line = gym.press(turn.keys) if turn.keys else gym.hear(turn.speech)
@@ -52,6 +56,7 @@ def run(scenario: Scenario, brain: Brain) -> Result:
         outcome=agent.outcome,
         turns=turns,
         slowest_reply_s=round(slowest, 2),
+        first_words_s=first_words,
         callback=callback_message(agent),
         events=agent.events,
     )

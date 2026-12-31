@@ -19,6 +19,7 @@ from .calls import Job, PhoneError, Switchboard, mask
 from .dialing import DialPolicy, is_us_number
 from .gym import MENU, MockGym
 from .intake import GREETING, IntakeAgent
+from .live import LIVE_PAGE, PAGE_HEADERS, GuessLimit, live_view
 from .relay import AgentParty, GymParty, Timing, receive_setup, run_call
 from .scenarios import SCENARIOS
 from .speech import for_voice
@@ -36,6 +37,8 @@ class Settings:
     agent_number: str
     gym_number: str
     daily_cap_usd: float = 5.0
+    max_calls_per_person: int = 3
+    model: str = "claude-opus-5-6"
     situation: str = "sales_pitch"
     timing: Timing = field(default_factory=Timing)
 
@@ -54,6 +57,8 @@ class Settings:
         return cls(
             **{key: os.environ[env] for key, env in names.items()},
             daily_cap_usd=float(os.environ.get("DAILY_CAP_USD", "5")),
+            max_calls_per_person=int(os.environ.get("MAX_CALLS_PER_PERSON", "3")),
+            model=os.environ.get("CLAUDE_MODEL", "claude-opus-5-6"),
             situation=os.environ.get("GYM_SITUATION", "sales_pitch"),
         )
 
@@ -84,6 +89,8 @@ def create_app(
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     validator = RequestValidator(settings.auth_token)
     card = next(s.card for s in SCENARIOS if s.name == settings.situation)
+
+    guesses = GuessLimit()
 
     async def signed_form(request: Request) -> dict[str, str]:
         form = {key: str(value) for key, value in (await request.form()).items()}
@@ -116,7 +123,7 @@ def create_app(
         element = connect.conversation_relay(
             url=f"wss://{settings.public_host}{path}",
             welcome_greeting=greeting,
-            speechTimeout="800",
+            speechTimeout=str(settings.timing.speech_timeout_ms),
             **options,
         )
         if job:
@@ -176,6 +183,20 @@ def create_app(
             log.warning("Callback to %s: %s", mask(find(job_id).caller), form["CallStatus"])
         return Response(status_code=204)
 
+    @app.get("/live")
+    def live_page() -> Response:
+        return Response(LIVE_PAGE, media_type="text/html", headers=PAGE_HEADERS)
+
+    @app.get("/live/{code}")
+    def live_call(code: str, response: Response) -> dict:
+        response.headers["Cache-Control"] = "no-store"
+        guesses.check()
+        job = switchboard.by_code(code)
+        if job is None:
+            guesses.wrong()
+            raise HTTPException(404)
+        return live_view(job)
+
     @app.websocket("/ws/intake")
     async def intake_ws(ws: WebSocket) -> None:
         if (setup := await accept(ws)) is None:
@@ -212,5 +233,11 @@ def create_app(
 def app_from_env() -> FastAPI:
     settings = Settings.from_env()
     logging.basicConfig(level=logging.INFO)
-    policy = DialPolicy(settings.gym_number, daily_cap_usd=settings.daily_cap_usd)
-    return create_app(settings, Switchboard(TwilioPhone(settings), policy), ClaudeBrain)
+    policy = DialPolicy(
+        settings.gym_number,
+        max_calls_per_person=settings.max_calls_per_person,
+        daily_cap_usd=settings.daily_cap_usd,
+    )
+    # One client for every call, so later calls reuse an open connection to Claude.
+    brain = ClaudeBrain(settings.model)
+    return create_app(settings, Switchboard(TwilioPhone(settings), policy), lambda: brain)

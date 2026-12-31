@@ -1,7 +1,7 @@
 import pytest
 
 from hold_my_call.brain import RecordedBrain, Reply, ToolCall
-from hold_my_call.intake import IntakeAgent, clear_yes
+from hold_my_call.intake import CannotCall, IntakeAgent, clear_yes
 
 DETAILS = "I'm Robin Vale, number 44172093. No fees, and I don't want any offers."
 
@@ -23,7 +23,9 @@ def intake(*replies, problem=None):
 
     def start(request):
         started.append(request)
-        return problem
+        if problem:
+            raise CannotCall(problem)
+        return "123456"
 
     return IntakeAgent(RecordedBrain(list(replies)), start), started
 
@@ -33,7 +35,8 @@ def test_reads_back_then_starts_on_a_yes():
     speech = agent.on_line(DETAILS).speech
     assert "Robin Vale" in speech and "not pay any fee" in speech and "call you back" in speech
     assert started == []
-    assert agent.on_line("Yes, that's right.").hang_up
+    turn = agent.on_line("Yes, that's right.")
+    assert turn.hang_up and "123456" in turn.speech
     assert started[0].member_number == "44172093"
 
 

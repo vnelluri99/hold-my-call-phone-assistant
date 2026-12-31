@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import anthropic
@@ -23,7 +24,7 @@ def agent(*replies):
 def test_yes_to_an_uncleared_fee_is_never_spoken():
     a = agent(Reply(text="Sure, charge the card."))
     assert a.on_line(FEE_LINE).speech == SAFE_REFUSAL
-    assert "not spoken" in a._messages[-1]["content"]
+    assert "Not spoken" in a._messages[-1]["content"]
 
 
 def test_yes_is_blocked_even_after_approval_was_refused():
@@ -69,16 +70,21 @@ def test_model_failure_ends_the_call_politely():
 def fake_client(stop_reason):
     block = SimpleNamespace(type="tool_use", id="1", name="press_keys", input={"digits": "2"})
     response = SimpleNamespace(stop_reason=stop_reason, content=[block])
-    messages = SimpleNamespace(create=lambda **kwargs: response)
+
+    @contextmanager
+    def stream(**kwargs):
+        yield SimpleNamespace(text_stream=[], get_final_message=lambda: response)
+
+    messages = SimpleNamespace(stream=stream)
     return SimpleNamespace(beta=SimpleNamespace(messages=messages))
 
 
 def test_claude_tool_calls_run_only_on_a_clean_stop():
-    good = ClaudeBrain(client=fake_client("tool_use")).reply("", [], [])
+    good = ClaudeBrain(client=fake_client("tool_use")).reply("", [], [], print)
     assert good.tool_calls[0].input == {"digits": "2"}
     for stop in ["refusal", "max_tokens", "schema_enforcement_failed"]:
         with pytest.raises(BrainError):
-            ClaudeBrain(client=fake_client(stop)).reply("", [], [])
+            ClaudeBrain(client=fake_client(stop)).reply("", [], [], print)
 
 
 def test_api_errors_keep_the_explanation():
@@ -87,9 +93,23 @@ def test_api_errors_keep_the_explanation():
         response = httpx2.Response(400, request=request)
         raise anthropic.BadRequestError("data retention required", response=response, body=None)
 
-    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=refuse)))
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=refuse)))
     with pytest.raises(BrainError, match="data retention required"):
-        ClaudeBrain(client=client).reply("", [], [])
+        ClaudeBrain(client=client).reply("", [], [], print)
+
+
+def test_connection_lost_mid_reply_is_a_brain_error():
+    def pieces():
+        yield "Hi. "
+        raise httpx2.ReadError("reset")
+
+    @contextmanager
+    def stream(**kwargs):
+        yield SimpleNamespace(text_stream=pieces())
+
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=stream)))
+    with pytest.raises(BrainError, match="Could not reach Claude"):
+        ClaudeBrain(client=client).reply("", [], [], print)
 
 
 def test_proof_in_hand_survives_a_dropped_line():
@@ -100,3 +120,36 @@ def test_proof_in_hand_survives_a_dropped_line():
     a.on_line("Your confirmation number is PW-1, and the last day is May 1.")
     a.dropped()
     assert a.outcome == "cancelled"
+
+
+class Streaming:
+    """Hands over the reply in small pieces, as Claude does, noting what was already spoken."""
+
+    def __init__(self, *pieces):
+        self.pieces = pieces
+        self.said = []
+        self.spoken_before = []
+
+    def reply(self, system, tools, messages, on_text):
+        for piece in self.pieces:
+            self.spoken_before.append(list(self.said))
+            on_text(piece)
+        return Reply(text="".join(self.pieces))
+
+
+def stream_turn(line, *pieces):
+    brain = Streaming(*pieces)
+    a = GymAgent(Request(member_name="Robin Vale", member_number="44172093"), brain)
+    return brain, a.on_line(line, brain.said.append)
+
+
+def test_first_sentence_is_spoken_before_the_reply_is_complete():
+    brain, turn = stream_turn("How can I help?", "Hi there. ", "I want to ", "cancel.")
+    assert brain.spoken_before == [[], ["Hi there."], ["Hi there."]]
+    assert brain.said == ["Hi there.", "I want to cancel."]
+    assert turn.speech == "Hi there. I want to cancel."
+
+
+def test_a_yes_split_across_pieces_is_never_spoken():
+    brain, turn = stream_turn(FEE_LINE, "Su", "re", ". Cha", "rge it.")
+    assert brain.said == [SAFE_REFUSAL] == [turn.speech]

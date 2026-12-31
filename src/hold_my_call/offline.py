@@ -6,7 +6,7 @@ says nothing about how well Claude handles the calls.
 
 import re
 
-from .brain import Reply, ToolCall
+from .brain import OnText, Reply, ToolCall
 from .limits import amounts_in
 from .scenarios import MEMBER_NAME, MEMBER_NUMBER
 
@@ -19,11 +19,14 @@ class OfflineBrain:
         self._silences = 0
         self._staying = False
 
-    def reply(self, system: str, tools: list[dict], messages: list[dict]) -> Reply:
+    def reply(self, system: str, tools: list[dict], messages: list[dict], on_text: OnText) -> Reply:
         latest = messages[-1]["content"]
         if isinstance(latest, list):
-            return self._after_tool(latest[0]["content"])
-        return self._to_line(latest)
+            reply = self._after_tool(latest[0]["content"])
+        else:
+            reply = self._to_line(latest)
+        on_text(reply.text)
+        return reply
 
     def _after_tool(self, result: str) -> Reply:
         if result == "Saved.":

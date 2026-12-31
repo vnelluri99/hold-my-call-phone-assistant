@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hold My Call: live</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f4f5f2, #161917); --card: light-dark(#fff, #212522);
+    --ink: light-dark(#1b211d, #e9ede9); --quiet: light-dark(#5a655e, #9eaaa2);
+    --line: light-dark(#d9ded9, #38403a); --agent: light-dark(#17603f, #2c7a55);
+    --stop: light-dark(#a3261b, #ff9c8f); --stop-bg: light-dark(#fdecea, #3b1f1c);
+    --go: light-dark(#17603f, #86d6ab); --go-bg: light-dark(#e6f3ec, #1b3327);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+    font: 17px/1.5 system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 18px 64px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+  h1 { font-size: 24px; margin: 0; letter-spacing: -.01em; }
+  #stage { color: var(--quiet); font-weight: 600; }
+  form { margin-top: 32px; }
+  label { display: block; font-weight: 600; margin-bottom: 8px; }
+  input { font: 600 28px/1 ui-monospace, monospace; letter-spacing: .2em; width: 9.5em;
+    max-width: 100%; padding: 12px 14px; color: inherit; background: var(--card);
+    border: 1px solid var(--quiet); border-radius: 8px; }
+  button { font: 600 17px/1 inherit; font-family: inherit; padding: 16px 22px; border: 0;
+    border-radius: 8px; background: var(--agent); color: #fff; cursor: pointer; }
+  form div { display: flex; flex-wrap: wrap; gap: 10px; }
+  :focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+  #problem { color: var(--stop); min-height: 1.5em; }
+  dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px;
+    margin: 20px 0 28px; padding: 16px 0; border-block: 1px solid var(--line); }
+  dt { color: var(--quiet); font-size: 14px; } dd { margin: 0; font-weight: 600; }
+  ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+  li { max-width: 82%; }
+  .name { font-size: 14px; color: var(--quiet); margin: 0 4px 2px; }
+  .words { padding: 10px 14px; border-radius: 14px; background: var(--card);
+    border: 1px solid var(--line); overflow-wrap: anywhere; }
+  .agent { align-self: flex-end; }
+  .agent .name { text-align: right; }
+  .agent .words { background: var(--agent); border-color: var(--agent); color: #fff; }
+  .keys { align-self: flex-end; color: var(--quiet); }
+  .check { max-width: none; padding: 10px 14px; border-radius: 8px; overflow-wrap: anywhere;
+    color: var(--go); background: var(--go-bg); }
+  .check.stopped { color: var(--stop); background: var(--stop-bg); }
+  #result { margin-top: 28px; padding: 18px 20px; border-radius: 10px; background: var(--card);
+    border: 2px solid var(--go); }
+  #result h2 { margin: 0 0 4px; font-size: 17px; } #result p { margin: 0; }
+  [hidden] { display: none !important; }
+</style>
+<main>
+  <header><h1>Hold My Call</h1><span id="stage" role="status"></span></header>
+  <form id="ask">
+    <label for="code">Enter the six-digit code you heard on the phone</label>
+    <div><input id="code" inputmode="numeric" autocomplete="off" maxlength="6" required
+      pattern="[0-9]{6}"><button>Follow the call</button></div>
+    <p id="problem" role="alert"></p>
+  </form>
+  <section id="call" hidden>
+    <dl id="limits" aria-label="Limits set by the member"></dl>
+    <ol id="lines" aria-live="polite"></ol>
+    <div id="result" hidden><h2>What the callback says</h2><p></p></div>
+  </section>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const STAGES = { ringing: "Ringing the gym", talking: "On the call", finished: "Call finished" };
+  const NAMES = { rep: "Gym", agent: "Agent" };
+  let shown = 0, watching = 0;
+
+  const make = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+
+  function line(event) {
+    if (event.who === "check") {
+      const verdict = event.allowed ? "Allowed: " : "Stopped: ";
+      return make("li", event.allowed ? "check" : "check stopped", verdict + event.text);
+    }
+    if (event.who === "keys") return make("li", "keys", `Agent pressed ${event.text}`);
+    const item = make("li", event.who);
+    const time = `${Math.floor(event.at / 60)}:${String(event.at % 60).padStart(2, "0")}`;
+    item.append(make("div", "name", `${NAMES[event.who]}, ${time}`), make("div", "words", event.text));
+    return item;
+  }
+
+  function show(call) {
+    $("ask").hidden = true;
+    $("call").hidden = false;
+    $("stage").textContent = STAGES[call.stage];
+    $("limits").replaceChildren(...Object.entries(call.limits).map(([name, value]) => {
+      const pair = make("div");
+      pair.append(make("dt", "", name), make("dd", "", value));
+      return pair;
+    }));
+    const nearEnd = innerHeight + scrollY > document.body.scrollHeight - 120;
+    for (const event of call.events.slice(shown)) $("lines").append(line(event));
+    const grew = call.events.length > shown;
+    shown = call.events.length;
+    $("result").hidden = !call.callback;
+    $("result").lastElementChild.textContent = call.callback;
+    if ((grew || call.callback) && nearEnd) scrollTo(0, document.body.scrollHeight);
+  }
+
+  async function follow(code) {
+    const mine = ++watching;
+    let known = false;
+    while (mine === watching) {
+      let wait = 1000;
+      try {
+        const answer = await fetch(`/live/${code}`);
+        if (answer.ok) {
+          const call = await answer.json();
+          known = true;
+          $("problem").textContent = "";
+          show(call);
+          if (call.stage === "finished") return;
+        } else if (!known) {
+          $("problem").textContent = answer.status === 429
+            ? "Too many tries. Wait a minute, then try again."
+            : "No call has that code. Check it and try again.";
+          return;
+        } else wait = 5000;
+      } catch {
+        $("stage").textContent = "Connection lost, trying again";
+        wait = 3000;
+      }
+      await new Promise(done => setTimeout(done, wait));
+    }
+  }
+
+  $("ask").addEventListener("submit", event => {
+    event.preventDefault();
+    follow($("code").value);
+  });
+</script>
+</html>

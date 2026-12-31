@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from .brain import Brain
 from .limits import SAFE_REFUSAL, Limits, OfferKind, check_offer, screen_speech
-from .tool_agent import AgentTurn, ToolAgent, plain, tool
+from .tool_agent import AgentTurn, Say, ToolAgent, plain, say_nothing, tool
 
 Outcome = Literal["cancelled", "kept", "needs_member", "dropped"]
 
@@ -121,9 +121,9 @@ class GymAgent(ToolAgent):
         self._approved = False
         self._stay_approved = False
 
-    def on_line(self, line: str | None) -> AgentTurn:
+    def on_line(self, line: str | None, say: Say = say_nothing) -> AgentTurn:
         self._approved = False
-        return super().on_line(line)
+        return super().on_line(line, say)
 
     def dropped(self) -> None:
         """The line closed. Settle the outcome if the agent had not finished."""
@@ -177,13 +177,14 @@ class GymAgent(ToolAgent):
         turn.hang_up = True
         return True, "Hanging up."
 
-    def screened(self, speech: str) -> str:
-        verdict = screen_speech(speech, self._last_line, self._approved)
-        if verdict.allowed:
-            return speech
-        self._check(False, f"Blocked words: {speech!r}. {verdict.reason}")
+    def may_say(self, words: str) -> bool:
+        return screen_speech(words, self._last_line, self._approved).allowed
+
+    def instead_of(self, words: str) -> str:
+        reason = "It sounded like a yes to an offer that was not cleared."
+        self._check(False, f"Blocked words: {words!r}. {reason}")
         # The model must know what was really said, or its next reply answers the wrong call.
-        self._note(f'Those words were not spoken. {verdict.reason} Said instead: "{SAFE_REFUSAL}"')
+        self._note(f"Not spoken: {words!r}. {reason} You said instead: {SAFE_REFUSAL!r}")
         return SAFE_REFUSAL
 
 

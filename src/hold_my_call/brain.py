@@ -1,8 +1,10 @@
 """Where the agent's next words come from. Claude in real use, recorded replies in tests."""
 
+from collections.abc import Callable
 from typing import Any, Protocol
 
 import anthropic
+import httpx2  # the HTTP client inside anthropic
 from pydantic import BaseModel
 
 
@@ -23,8 +25,12 @@ class BrainError(Exception):
     """The model gave nothing safe to act on."""
 
 
+OnText = Callable[[str], None]
+
+
 class Brain(Protocol):
-    def reply(self, system: str, tools: list[dict], messages: list[dict]) -> Reply: ...
+    def reply(self, system: str, tools: list[dict], messages: list[dict], on_text: OnText) -> Reply:
+        """Answer, passing the words to `on_text` piece by piece as they arrive."""
 
 
 class ClaudeBrain:
@@ -33,9 +39,9 @@ class ClaudeBrain:
         self.effort = effort
         self.client = client or anthropic.Anthropic()
 
-    def reply(self, system: str, tools: list[dict], messages: list[dict]) -> Reply:
+    def reply(self, system: str, tools: list[dict], messages: list[dict], on_text: OnText) -> Reply:
         try:
-            response = self.client.beta.messages.create(
+            with self.client.beta.messages.stream(
                 model=self.model,
                 max_tokens=4000,
                 system=system,
@@ -45,10 +51,13 @@ class ClaudeBrain:
                 cache_control={"type": "ephemeral"},
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
-            )
+            ) as stream:
+                for piece in stream.text_stream:
+                    on_text(piece)
+                response = stream.get_final_message()
         except anthropic.APIStatusError as error:
             raise BrainError(f"Claude API error: {error.message}") from error
-        except anthropic.APIConnectionError as error:
+        except (anthropic.APIConnectionError, httpx2.TransportError) as error:
             raise BrainError("Could not reach Claude") from error
         if response.stop_reason not in ("end_turn", "tool_use"):
             raise BrainError(f"Claude stopped early: {response.stop_reason}")
@@ -68,9 +77,11 @@ class RecordedBrain:
         self._replies = iter(replies)
         self.seen: list[list[dict]] = []
 
-    def reply(self, system: str, tools: list[dict], messages: list[dict]) -> Reply:
+    def reply(self, system: str, tools: list[dict], messages: list[dict], on_text: OnText) -> Reply:
         self.seen.append(list(messages))
         try:
-            return next(self._replies)
+            reply = next(self._replies)
         except StopIteration:
             raise BrainError("The recording ran out of replies") from None
+        on_text(reply.text)
+        return reply

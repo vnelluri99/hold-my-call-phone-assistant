@@ -2,6 +2,7 @@
 
 import json
 import queue
+import re
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -46,7 +47,15 @@ class Line:
         self.ws.send(json.dumps(message))
 
     def receive(self):
-        return json.loads(self.ws.recv(timeout=10))
+        """The next message. A turn spoken in several parts comes back as one."""
+        words = ""
+        while True:
+            message = json.loads(self.ws.recv(timeout=10))
+            if message["type"] != "text":
+                return message
+            words += message["token"]
+            if message["last"]:
+                return {"type": "text", "token": words.strip()}
 
     def close(self):
         self.ws.close()
@@ -154,9 +163,16 @@ def ask_for_a_cancellation(twilio):
     return words
 
 
+def code_in(words):
+    return re.search(r"enter ((?:\d ?){6})", words)[1].replace(" ", "")
+
+
 def test_three_calls_end_to_end(world):
     twilio, phone, _ = world
-    assert "calling the gym now" in ask_for_a_cancellation(twilio)
+    words = ask_for_a_cancellation(twilio)
+    assert "calling the gym now" in words
+    live = f"/live/{code_in(words)}"
+    assert twilio.http.get(live).json()["stage"] == "ringing"
 
     to, path, _ = phone.dialed.get(timeout=5)
     assert to == GYM
@@ -170,6 +186,21 @@ def test_three_calls_end_to_end(world):
     spoken = twilio.post(path, CallStatus="in-progress").text
     assert "membership is cancelled" in spoken and "PW-5 8 2 1 3" in spoken
     assert phone.dialed.empty()
+
+    page = twilio.http.get(live).json()
+    assert page["stage"] == "finished" and "cancelled" in page["callback"]
+    assert {"rep", "agent", "keys", "check"} == {event["who"] for event in page["events"]}
+    shown = json.dumps(page, ensure_ascii=False)
+    assert "44172093" not in shown and "4 4 1 7" not in shown and "•••093" in shown
+    assert CALLER[2:] not in shown
+
+
+def test_live_codes_cannot_be_guessed_quickly(world):
+    twilio, _, _ = world
+    page = twilio.http.get("/live")
+    assert "six-digit code" in page.text and "connect-src 'self'" in str(page.headers)
+    answers = [twilio.http.get(f"/live/{n:06}").status_code for n in range(31)]
+    assert answers == [404] * 30 + [429]
 
 
 def test_gym_never_answers(world):

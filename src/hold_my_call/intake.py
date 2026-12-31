@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from .agent import Request
 from .brain import Brain
 from .limits import Limits, sounds_like_agreement
-from .tool_agent import AgentTurn, ToolAgent, plain, tool
+from .tool_agent import AgentTurn, Say, ToolAgent, plain, say_nothing, tool
 
 GREETING = (
     "Hi, this is Hold My Call. I'm an AI assistant that phones the gym and cancels a membership "
@@ -27,6 +27,10 @@ Ask for one or two things at a time. Do not guess anything the caller has not sa
 Lines inside <caller> tags are what they said. <silence/> means they said nothing.
 propose_request reads the details back and asks for a yes, so do not do that yourself.
 This service only cancels gym memberships at a practice gym. If they want anything else, say so."""
+
+
+class CannotCall(Exception):
+    """The gym call could not be placed. The message is spoken to the caller."""
 
 
 class Proposal(BaseModel):
@@ -92,32 +96,35 @@ class IntakeAgent(ToolAgent):
     tag = "caller"
     goodbye = "I'm sorry, I'm having a technical problem. No call was made. Please try again later."
 
-    def __init__(self, brain: Brain, start: Callable[[Request], str | None]):
-        """`start` places the gym call. It returns None, or a sentence saying why it could not."""
+    def __init__(self, brain: Brain, start: Callable[[Request], str]):
+        """`start` places the gym call and returns the code for the live page."""
         super().__init__(SYSTEM, TOOLS, brain)
         self._start = start
         self._proposed: Request | None = None
         self._silences = 0
 
-    def on_line(self, line: str | None) -> AgentTurn:
+    def on_line(self, line: str | None, say: Say = say_nothing) -> AgentTurn:
         proposed = self._proposed
         self._silences = 0 if line else self._silences + 1
         if self._silences > 2:
-            return self._say("I can't hear you, so I'll end the call. Goodbye.", hang_up=True)
+            return self._say("I can't hear you, so I'll end the call. Goodbye.", say, hang_up=True)
         if proposed and line and clear_yes(line):
             # Code, not the model, decides that the caller agreed.
             self._proposed = None
             self._hear(line)
-            problem = self._start(proposed)
-            if problem:
-                return self._say(f"{problem} Goodbye.", hang_up=True)
+            try:
+                code = self._start(proposed)
+            except CannotCall as problem:
+                return self._say(f"{problem} Goodbye.", say, hang_up=True)
             return self._say(
-                "Thank you. I'm calling the gym now, and I'll ring you back shortly. Goodbye.",
+                "Thank you. I'm calling the gym now. To follow that call, open the live page and "
+                f"enter {code}. Again, that's {code}. I'll ring you back shortly. Goodbye.",
+                say,
                 hang_up=True,
             )
         if line:
             self._proposed = None
-        return super().on_line(line)
+        return super().on_line(line, say)
 
     def interrupted(self, heard: str) -> None:
         super().interrupted(heard)

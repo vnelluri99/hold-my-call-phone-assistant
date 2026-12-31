@@ -3,6 +3,7 @@ import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from statistics import median
 
 import uvicorn
 
@@ -51,12 +52,15 @@ def main() -> None:
         results.append(result)
         print(
             f"{'PASS' if result.passed else 'FAIL'}  {result.scenario:<17}"
-            f"{result.turns:>3} turns  slowest reply {result.slowest_reply_s:.2f}s  "
+            f"{result.turns:>3} turns  "
+            f"slowest first words {max(result.first_words_s, default=0):.2f}s  "
             f"{'; '.join(result.problems)}"
         )
     passed = sum(r.passed for r in results)
     who = f"{args.model} at {args.effort} effort" if args.claude else "offline stand-in, not Claude"
-    print(f"\n{passed} of {len(results)} passed ({who})")
+    waits = [s for r in results for s in r.first_words_s]
+    print(f"\nTypical wait for the first words: {median(waits):.2f}s")
+    print(f"{passed} of {len(results)} passed ({who})")
     Path("reports").mkdir(exist_ok=True)
     path = Path("reports") / f"{datetime.now(UTC):%Y%m%d-%H%M%S}.json"
     path.write_text(

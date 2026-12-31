@@ -3,16 +3,19 @@
 import logging
 import secrets
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from .agent import GymAgent, Request, callback_message
 from .dialing import DialPolicy, DialRefused
+from .intake import CannotCall
 
 log = logging.getLogger(__name__)
 
 # Both ends of a 4-minute gym call plus a 1-minute callback, at Twilio's December 2026 US prices.
 ESTIMATED_USD = 0.75
+LIVE_PAGE_S = 24 * 3600
 NO_ANSWER = "The gym did not pick up, so nothing has changed. Please call me again later."
 
 
@@ -32,6 +35,14 @@ class Job:
     id: str = field(default_factory=lambda: secrets.token_urlsafe(16))
     agent: GymAgent | None = None
     callback: str = ""
+    code: str = field(default_factory=lambda: f"{secrets.randbelow(10**6):06}")
+    created: float = field(default_factory=time.time)
+
+    @property
+    def stage(self) -> str:
+        if self.callback:
+            return "finished"
+        return "talking" if self.agent else "ringing"
 
 
 def mask(number: str) -> str:
@@ -47,8 +58,8 @@ class Switchboard:
         self.jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
 
-    def start(self, caller: str, request: Request) -> str | None:
-        """Ring the gym. Returns None, or a sentence for the member saying why not.
+    def start(self, caller: str, request: Request) -> str:
+        """Ring the gym and return the code for the live page, or raise CannotCall.
 
         The caller has already agreed to a callback, and its cost is reserved here too, so we
         never make a gym call that we could not report.
@@ -57,18 +68,24 @@ class Switchboard:
         try:
             with self._lock:
                 self.policy.authorize(self.policy.gym_number, caller, True, ESTIMATED_USD)
+                while self.by_code(job.code):
+                    job.code = Job(caller, request).code
                 self.jobs[job.id] = job
         except DialRefused as refused:
             log.warning("Gym call refused for %s: %s", mask(caller), refused)
-            return "I'm sorry, I can't make that call today."
+            raise CannotCall("I'm sorry, I can't make that call today.") from refused
         try:
             self.phone.dial(
                 self.policy.gym_number, f"/voice/gym-call/{job.id}", f"/voice/gym-status/{job.id}"
             )
         except PhoneError as error:
             log.error("Gym call failed to start: %s", error)
-            return "I'm sorry, I could not get through to the gym."
-        return None
+            raise CannotCall("I'm sorry, I could not get through to the gym.") from error
+        return job.code
+
+    def by_code(self, code: str) -> Job | None:
+        oldest = time.time() - LIVE_PAGE_S
+        return next((j for j in self.jobs.values() if j.code == code and j.created > oldest), None)
 
     def gym_call_over(self, job: Job) -> None:
         """Ring the member back, exactly once, whichever way the gym call ended."""
