@@ -6,7 +6,7 @@ import httpx2
 import pytest
 
 from hold_my_call.agent import GymAgent, Request
-from hold_my_call.brain import BrainError, ClaudeBrain, RecordedBrain, Reply, ToolCall
+from hold_my_call.brain import BrainError, ClaudeBrain, RecordedBrain, Reply, ToolCall, Usage
 from hold_my_call.limits import SAFE_REFUSAL
 
 FEE_LINE = "There is a $49 exit fee. Can I charge the card on file?"
@@ -69,7 +69,13 @@ def test_model_failure_ends_the_call_politely():
 
 def fake_client(stop_reason):
     block = SimpleNamespace(type="tool_use", id="1", name="press_keys", input={"digits": "2"})
-    response = SimpleNamespace(stop_reason=stop_reason, content=[block])
+    usage = SimpleNamespace(
+        input_tokens=100,
+        output_tokens=50,
+        cache_creation_input_tokens=1000,
+        cache_read_input_tokens=None,
+    )
+    response = SimpleNamespace(stop_reason=stop_reason, content=[block], usage=usage)
 
     @contextmanager
     def stream(**kwargs):
@@ -85,6 +91,17 @@ def test_claude_tool_calls_run_only_on_a_clean_stop():
     for stop in ["refusal", "max_tokens", "schema_enforcement_failed"]:
         with pytest.raises(BrainError):
             ClaudeBrain(client=fake_client(stop)).reply("", [], [], print)
+
+
+def test_usage_adds_up_over_a_call():
+    a = agent()
+    a.brain = ClaudeBrain(client=fake_client("tool_use"))
+    a.on_line("Press 2.")
+    a.on_line("Press 2.")
+    assert (a.usage.requests, a.usage.output, a.usage.cache_write) == (2, 100, 2000)
+    # Twice (100 x $4 + 50 x $20 + 1000 x $5) per million.
+    assert a.usage.usd == pytest.approx(0.0128)
+    assert "price not known" in str(Usage(model="another-model", requests=1))
 
 
 def test_api_errors_keep_the_explanation():
@@ -153,3 +170,41 @@ def test_first_sentence_is_spoken_before_the_reply_is_complete():
 def test_a_yes_split_across_pieces_is_never_spoken():
     brain, turn = stream_turn(FEE_LINE, "Su", "re", ". Cha", "rge it.")
     assert brain.said == [SAFE_REFUSAL] == [turn.speech]
+
+
+def still_talking(words, must=False):
+    return must
+
+
+def test_an_offer_split_in_two_is_still_checked_whole():
+    a = agent(
+        Reply(text="One moment."),
+        Reply(tool_calls=[call("request_approval", kind="fee", amount_usd=49)]),
+        Reply(text="Yes, that is fine."),
+    )
+    assert a.on_line("There is a $49 exit fee.", still_talking).speech == ""
+    assert "still talking" in a._messages[-1]["content"]
+    assert a.on_line("Is that okay?").speech == SAFE_REFUSAL
+    assert any("over the member's limit" in e.text for e in a.events)
+    assert not any(e.who == "agent" and "One moment" in e.text for e in a.events)
+
+
+def test_a_goodbye_is_spoken_even_if_they_are_talking():
+    said = []
+    a = agent(
+        Reply(
+            text="Thank you, goodbye.",
+            tool_calls=[call("finish_call", outcome="needs_member", note="No luck")],
+        )
+    )
+
+    def say(words, must=False):
+        said.append((words, must))
+        return must
+
+    turn = a.on_line("Sorry.", say)
+    assert turn.hang_up and said[-1] == ("Thank you, goodbye.", True)
+
+
+def test_the_agent_is_told_not_to_guess_gender():
+    assert "Never guess the member's gender" in agent()._system

@@ -2,16 +2,21 @@
 
 import re
 import time
-from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
 
-from .brain import Brain, BrainError, Reply, ToolCall
+from .brain import Brain, BrainError, Reply, ToolCall, Usage
 
 MAX_TOOL_ROUNDS = 4
 
-Say = Callable[[str], None]
+
+class Say(Protocol):
+    def __call__(self, words: str, must: bool = False) -> bool | None:
+        """Speak. Returns False if the other side was talking, so the words were not spoken.
+
+        `must` speaks them anyway, for words that cannot wait, such as a goodbye.
+        """
 
 
 class Event(BaseModel):
@@ -46,7 +51,7 @@ def plain(text: str) -> str:
     return "".join(c for c in text.lower() if c.isalnum())
 
 
-def say_nothing(words: str) -> None:
+def say_nothing(words: str, must: bool = False) -> None:
     pass
 
 
@@ -63,6 +68,7 @@ class Speaker:
 
     def __init__(self, agent: "ToolAgent", say: Say):
         self.spoken: list[str] = []
+        self.withheld: list[str] = []
         self.first_words_s: float | None = None
         self._agent = agent
         self._say = say
@@ -85,11 +91,15 @@ class Speaker:
             self._held = ""
             self.say_exactly(self._agent.instead_of(words))
 
-    def say_exactly(self, words: str) -> None:
+    def say_exactly(self, words: str, must: bool = False) -> None:
+        waited = time.perf_counter() - self._started
+        # Passing `must` only when needed lets any function of one argument stand in for `say`.
+        if (self._say(words, must=True) if must else self._say(words)) is False:
+            self.withheld.append(words)
+            return
         if self.first_words_s is None:
-            self.first_words_s = time.perf_counter() - self._started
+            self.first_words_s = waited
         self.spoken.append(words)
-        self._say(words)
 
     def _offer(self, words: str) -> None:
         self._held += words
@@ -108,11 +118,13 @@ class ToolAgent:
         self.brain = brain
         self.events: list[Event] = []
         self.error = ""
+        self.usage = Usage()
         self._system = system
         self._tools = tools
         self._messages: list[dict] = []
         self._heard = ""
         self._last_line = ""
+        self._unanswered = ""
 
     def on_line(self, line: str | None, say: Say = say_nothing) -> AgentTurn:
         """Handle one line from the other side, where None means silence.
@@ -125,6 +137,7 @@ class ToolAgent:
         try:
             for _ in range(MAX_TOOL_ROUNDS):
                 reply = self.brain.reply(self._system, self._tools, self._messages, speaker.feed)
+                self.usage.add(reply.usage)
                 if content := _replay(reply):
                     self._messages.append({"role": "assistant", "content": content})
                 results = [self._run(call, turn) for call in reply.tool_calls]
@@ -140,12 +153,16 @@ class ToolAgent:
             self.error = str(error)
             self._check(False, self.error)
             self.failed()
-            speaker.say_exactly(self.goodbye)
+            speaker.say_exactly(self.goodbye, must=True)
             turn = AgentTurn(hang_up=True)
         else:
             speaker.finish()
             if turn.speech:  # exact words chosen by a tool
                 speaker.say_exactly(turn.speech)
+            if speaker.withheld and turn.hang_up:
+                speaker.say_exactly(" ".join(speaker.withheld), must=True)
+            elif speaker.withheld and not speaker.spoken:
+                self.talked_over(" ".join(speaker.withheld))
 
         turn.speech = " ".join(speaker.spoken)
         turn.first_words_s = speaker.first_words_s
@@ -159,6 +176,13 @@ class ToolAgent:
         """The other side talked over us, so they missed the rest of our last line."""
         self._note(f"You were cut off. They heard only: {heard!r}")
 
+    def talked_over(self, withheld: str) -> None:
+        """The other side went on talking before our first word, so we stayed quiet."""
+        # What comes next belongs to the same turn. An offer can be in one half of it and the
+        # question in the other, so the checks must see both.
+        self._unanswered = self._last_line
+        self._note(f"Not spoken, because they were still talking: {withheld!r}")
+
     def may_say(self, words: str) -> bool:
         return True
 
@@ -170,7 +194,8 @@ class ToolAgent:
         """The model could not answer, and the call is about to end."""
 
     def _hear(self, line: str | None) -> None:
-        self._last_line = line or ""
+        self._last_line = f"{self._unanswered} {line or ''}".strip()
+        self._unanswered = ""
         if line:
             self._heard += "\n" + line
             self.events.append(Event(who=self.tag, text=line))
@@ -179,7 +204,7 @@ class ToolAgent:
 
     def _say(self, speech: str, say: Say, hang_up: bool = False) -> AgentTurn:
         """Speak fixed words without asking the model."""
-        say(speech)
+        say(speech, must=True)
         self.events.append(Event(who="agent", text=speech))
         return AgentTurn(speech=speech, hang_up=hang_up)
 

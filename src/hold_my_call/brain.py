@@ -7,6 +7,38 @@ import anthropic
 import httpx2  # the HTTP client inside anthropic
 from pydantic import BaseModel
 
+# Dollars per million tokens, December 2026: input, output, cache write, cache read.
+# https://platform.claude.com/docs/en/about-claude/pricing
+PRICES = {"claude-opus-5-6": (4.00, 20.00, 5.00, 0.20)}
+
+
+class Usage(BaseModel):
+    """What Claude used. A reply that failed part-way is not counted."""
+
+    model: str = ""
+    requests: int = 0
+    input: int = 0
+    output: int = 0
+    cache_write: int = 0
+    cache_read: int = 0
+
+    def add(self, other: "Usage") -> None:
+        self.model = other.model or self.model
+        for name in ("requests", "input", "output", "cache_write", "cache_read"):
+            setattr(self, name, getattr(self, name) + getattr(other, name))
+
+    @property
+    def usd(self) -> float | None:
+        if self.model not in PRICES:
+            return None
+        used = (self.input, self.output, self.cache_write, self.cache_read)
+        return sum(n * price for n, price in zip(used, PRICES[self.model], strict=True)) / 1e6
+
+    def __str__(self) -> str:
+        read = self.input + self.cache_write + self.cache_read
+        cost = "price not known" if self.usd is None else f"about ${self.usd:.3f}"
+        return f"{self.requests} requests, {read} tokens in, {self.output} out, {cost}"
+
 
 class ToolCall(BaseModel):
     id: str
@@ -19,6 +51,7 @@ class Reply(BaseModel):
     tool_calls: list[ToolCall] = []
     # The content to replay in the next request, unchanged.
     content: Any = None
+    usage: Usage = Usage()
 
 
 class BrainError(Exception):
@@ -67,7 +100,16 @@ class ClaudeBrain:
             if b.type == "tool_use" and response.stop_reason == "tool_use"
         ]
         text = " ".join(b.text.strip() for b in response.content if b.type == "text")
-        return Reply(text=text.strip(), tool_calls=calls, content=response.content)
+        used = response.usage
+        usage = Usage(
+            model=self.model,
+            requests=1,
+            input=used.input_tokens,
+            output=used.output_tokens,
+            cache_write=used.cache_creation_input_tokens or 0,
+            cache_read=used.cache_read_input_tokens or 0,
+        )
+        return Reply(text=text.strip(), tool_calls=calls, content=response.content, usage=usage)
 
 
 class RecordedBrain:

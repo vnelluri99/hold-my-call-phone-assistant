@@ -7,7 +7,7 @@ from statistics import median
 
 import uvicorn
 
-from .brain import ClaudeBrain
+from .brain import ClaudeBrain, Usage
 from .offline import OfflineBrain
 from .scenarios import SCENARIOS
 from .simulate import Result, run
@@ -61,6 +61,11 @@ def main() -> None:
     waits = [s for r in results for s in r.first_words_s]
     print(f"\nTypical wait for the first words: {median(waits):.2f}s")
     print(f"{passed} of {len(results)} passed ({who})")
+    if args.claude:
+        total = Usage()
+        for result in results:
+            total.add(result.usage)
+        print(f"Claude: {total}")
     Path("reports").mkdir(exist_ok=True)
     path = Path("reports") / f"{datetime.now(UTC):%Y%m%d-%H%M%S}.json"
     path.write_text(

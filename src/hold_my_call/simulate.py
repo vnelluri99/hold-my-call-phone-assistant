@@ -5,7 +5,7 @@ import time
 from pydantic import BaseModel
 
 from .agent import GymAgent, Request, callback_message
-from .brain import Brain
+from .brain import Brain, Usage
 from .gym import Account, MockGym
 from .limits import Limits
 from .scenarios import MEMBER_NAME, MEMBER_NUMBER, Scenario
@@ -22,6 +22,7 @@ class Result(BaseModel):
     turns: int
     slowest_reply_s: float
     first_words_s: list[float]
+    usage: Usage
     callback: str
     events: list[Event]
 
@@ -57,6 +58,7 @@ def run(scenario: Scenario, brain: Brain) -> Result:
         turns=turns,
         slowest_reply_s=round(slowest, 2),
         first_words_s=first_words,
+        usage=agent.usage,
         callback=callback_message(agent),
         events=agent.events,
     )

@@ -15,7 +15,7 @@ from twilio.request_validator import RequestValidator
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
-from hold_my_call.brain import RecordedBrain
+from hold_my_call.brain import RecordedBrain, Reply
 from hold_my_call.calls import PhoneError, Switchboard
 from hold_my_call.dialing import DialPolicy
 from hold_my_call.offline import OfflineBrain
@@ -125,7 +125,7 @@ def prompt(text):
 
 
 @pytest.fixture
-def world():
+def world(request):
     phone = FakePhone()
     settings = Settings(
         public_host=HOST,
@@ -133,10 +133,18 @@ def world():
         auth_token=TOKEN,
         agent_number=AGENT,
         gym_number=GYM,
-        timing=Timing(quiet_s=0.05, silence_s=2, words_per_s=100000),
+        timing=Timing(
+            quiet_s=0.05,
+            mid_thought_s=0.1,
+            still_talking_s=0.6,
+            silence_s=2,
+            words_per_s=100000,
+        ),
     )
     switchboard = Switchboard(phone, DialPolicy(GYM))
-    brains = iter([RecordedBrain([proposal()]), OfflineBrain()])
+    marker = request.node.get_closest_marker("brains")
+    gym_brain = marker.args[0] if marker else OfflineBrain()
+    brains = iter([RecordedBrain([proposal()]), gym_brain])
     app = create_app(settings, switchboard, lambda: next(brains))
     server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
@@ -217,7 +225,10 @@ def test_twilio_decides_when_a_turn_ends(world):
     relay = ET.fromstring(twilio.post("/voice/incoming", From=CALLER).text)[0][0]
     assert relay.get("ttsProvider") == "Google"
     assert (relay.get("turnDetection"), relay.get("speechTimeout")) == ("true", "2000")
-    assert Timing(turn_detection=False).for_twilio() == {"speechTimeout": "600"}
+    assert Timing(turn_detection=False).for_twilio() == {
+        "partialPrompts": "true",
+        "speechTimeout": "600",
+    }
 
 
 def test_live_codes_cannot_be_guessed_quickly(world):
@@ -239,6 +250,64 @@ def test_gym_never_answers(world):
     assert to == CALLER
     assert "did not pick up" in twilio.post(path).text
     assert phone.dialed.empty()
+
+
+class SlowEcho:
+    """Takes as long as Claude does, then repeats what it heard since it last spoke."""
+
+    def __init__(self, delay_s):
+        self.delay_s = delay_s
+
+    def reply(self, system, tools, messages, on_text):
+        time.sleep(self.delay_s)
+        text = "Heard: " + messages[-1]["content"]
+        on_text(text)
+        return Reply(text=text)
+
+
+@pytest.fixture
+def gym_call(world):
+    """The agent's side of a gym call. The test plays the rep."""
+    twilio, phone, _ = world
+    ask_for_a_cancellation(twilio)
+    _, path, _ = phone.dialed.get(timeout=5)
+    ws, _ = twilio.connect(twilio.post(path), AGENT)
+    yield ws
+    ws.close()
+
+
+# How Twilio split the gym's menu and first line on the first real call.
+PIECES = [
+    "Thank you for calling Pinwheel Street Fitness Club.",
+    "For class times, press 1.",
+    "For membership and cancellations,",
+    "press 2. For anything else, press 3.",
+]
+
+
+@pytest.mark.brains(SlowEcho(0.4))
+def test_waits_while_the_rep_is_still_talking(gym_call):
+    for piece in PIECES:
+        gym_call.send({**prompt(piece[:9]), "last": False})
+        time.sleep(0.2)  # longer than the agent waits after a finished line
+        gym_call.send({**prompt(piece[:18]), "last": False})
+        time.sleep(0.2)
+        gym_call.send(prompt(piece))
+    assert "press 3." in gym_call.receive()["token"]
+
+
+@pytest.mark.brains(SlowEcho(0.4))
+def test_stays_quiet_if_the_rep_goes_on_while_it_thinks(gym_call):
+    for piece in PIECES:
+        gym_call.send(prompt(piece))
+        time.sleep(0.25)  # the agent has started to think, but has not spoken
+    assert "press 3." in gym_call.receive()["token"]
+
+
+@pytest.mark.brains(SlowEcho(0))
+def test_an_unfinished_line_is_not_lost(gym_call):
+    gym_call.send({**prompt("Can you hold"), "last": False})
+    assert "Can you hold" in gym_call.receive()["token"]
 
 
 def test_line_drops_during_the_gym_call(world):

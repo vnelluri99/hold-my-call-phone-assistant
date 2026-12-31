@@ -138,6 +138,12 @@ class IntakeAgent(ToolAgent):
             self._proposed = None
             self._note("They did not hear the whole request. Call propose_request again.")
 
+    def talked_over(self, withheld: str) -> None:
+        super().talked_over(withheld)
+        if self._proposed:
+            self._proposed = None
+            self._note("They did not hear the request. Call propose_request again.")
+
     def _tool_propose_request(self, raw: dict, turn: AgentTurn) -> tuple[bool, str]:
         proposal = Proposal.model_validate(raw)
         if proposal.member_number not in "".join(c for c in self._heard if c.isdigit()):

@@ -79,3 +79,10 @@ def test_silent_caller():
 def test_clear_yes():
     assert clear_yes("Yep, go ahead.") and clear_yes("That is correct")
     assert not clear_yes("That's not right") and not clear_yes("Hmm")
+
+
+def test_a_read_back_nobody_heard_cannot_be_agreed_to():
+    agent, started = intake(proposal(), proposal())
+    assert agent.on_line(DETAILS, lambda words, must=False: must).speech == ""
+    assert "Let me check" in agent.on_line("Yes").speech
+    assert started == []

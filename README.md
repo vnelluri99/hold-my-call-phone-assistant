@@ -4,8 +4,8 @@ A phone agent for people who find phone calls hard, for example because of phone
 difficulty. Tell it "cancel my gym membership" and it phones the gym, gets through the menu and the
 sales pitch, then calls you back with the result. You set the limits, and code holds it to them.
 
-**Status:** the text version works. The phone version is written and tested against a stand-in for
-Twilio, but has not made a real call yet. No real business is ever called.
+**Status:** the text version works. The phone version completed its first real run on December 31,
+2026: request, call to the mock gym, and callback. No real business is ever called.
 
 ## Try it
 
@@ -27,7 +27,8 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 uv run hold-my-call eval --claude
 ```
 
-Add `--model` or `--effort` to compare settings. Transcripts and reply times go to `reports/`.
+Add `--model` or `--effort` to compare settings. Transcripts, reply times and Claude's cost go to `reports/`.
+On the phone, the server logs what Claude used for each call.
 Claude Opus 5.6, the default, needs an account with 30-day data retention.
 
 ## Run it on the phone

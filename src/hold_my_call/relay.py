@@ -7,7 +7,6 @@ Messages: https://www.twilio.com/docs/voice/conversationrelay/websocket-messages
 import asyncio
 import logging
 import re
-import threading
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,6 +42,9 @@ class Timing:
     unsure_ms: int = 2000
     # Without turn detection, it always waits this long. 600 ms is the shortest it accepts.
     speech_timeout_ms: int = 600
+    # A partial transcript means they are still talking. If its final version never comes, stop
+    # waiting after this long and use the partial one.
+    still_talking_s: float = 4.0
     # Extra wait on our side, in case more is coming. Every bit of it is dead air.
     quiet_s: float = 0.1
     mid_thought_s: float = 0.7
@@ -53,8 +55,10 @@ class Timing:
 
     def for_twilio(self) -> dict[str, str]:
         if self.turn_detection:
-            return {"turnDetection": "true", "speechTimeout": str(self.unsure_ms)}
-        return {"speechTimeout": str(self.speech_timeout_ms)}
+            turns = {"turnDetection": "true", "speechTimeout": str(self.unsure_ms)}
+        else:
+            turns = {"speechTimeout": str(self.speech_timeout_ms)}
+        return {"partialPrompts": "true", **turns}
 
     def to_speak(self, text: str) -> float:
         """Twilio does not say when speech has finished, so estimate it."""
@@ -141,18 +145,22 @@ async def _read(ws: WebSocket, inbox: asyncio.Queue) -> None:
 
 async def _converse(ws, party: Party, timing: Timing, inbox: asyncio.Queue, greeting: str) -> None:
     clock = asyncio.get_running_loop()
-    heard = ""
+    heard = ""  # finished pieces of the line we have not answered yet
+    unfinished, unfinished_at = "", 0.0  # the piece they are in the middle of saying
     waiting: deque[dict | None] = deque()  # what arrived while we were talking
     silent_at = clock.time() + timing.to_speak(greeting) + timing.silence_s
     while True:
-        if heard:
+        if unfinished:
+            wait = max(0.0, unfinished_at + timing.still_talking_s - clock.time())
+        elif heard:
             wait = timing.mid_thought_s if party.is_mid_thought(heard) else timing.quiet_s
         else:
             wait = max(0.0, silent_at - clock.time())
         try:
             message = waiting.popleft() if waiting else await asyncio.wait_for(inbox.get(), wait)
         except TimeoutError:
-            line, heard = from_voice(heard) if heard else None, ""
+            line = from_voice(f"{heard} {unfinished}".strip()) or None
+            heard = unfinished = ""
             respond = partial(party.on_line, line)
         else:
             if message is None:
@@ -161,8 +169,13 @@ async def _converse(ws, party: Party, timing: Timing, inbox: asyncio.Queue, gree
             if kind == "dtmf":
                 respond = partial(party.on_keys, message.get("digit", ""))
             else:
-                if kind == "prompt" and message.get("last", True):
-                    heard = f"{heard} {message.get('voicePrompt', '')}".strip()
+                if kind == "prompt":
+                    words = message.get("voicePrompt", "").strip()
+                    if message.get("last", True):
+                        heard, unfinished = f"{heard} {words}".strip(), ""
+                    else:
+                        unfinished, unfinished_at = words, clock.time()
+                    silent_at = max(silent_at, clock.time() + timing.silence_s)
                 elif kind == "interrupt":
                     party.interrupted(message.get("utteranceUntilInterrupt", ""))
                 elif kind == "error":
@@ -188,20 +201,25 @@ async def _take_turn(
 ) -> tuple[AgentTurn, float]:
     """Speak each sentence as it is cleared, and fall quiet if the other side cuts in.
 
+    If they go on talking before our first word, say nothing: we would be answering half a line.
+
     Returns the turn and the time at which we expect to have finished speaking.
     """
     clock = asyncio.get_running_loop()
     done_at = clock.time()
-    cut_off = threading.Event()
+    cut_off = started = False
 
-    async def send(words: str) -> None:
-        nonlocal done_at
+    async def send(words: str, must: bool) -> bool:
+        nonlocal done_at, started
+        if cut_off and not must:
+            return False
+        started = True
         await ws.send_json({"type": "text", "token": for_voice(words) + " ", "last": False})
         done_at = max(done_at, clock.time()) + timing.to_speak(words)
+        return True
 
-    def say(words: str) -> None:
-        if not cut_off.is_set():
-            asyncio.run_coroutine_threadsafe(send(words), clock).result()
+    def say(words: str, must: bool = False) -> bool:
+        return asyncio.run_coroutine_threadsafe(send(words, must), clock).result()
 
     # Claude's client is blocking, so keep it off the event loop.
     turn_task = asyncio.create_task(asyncio.to_thread(respond, say))
@@ -213,7 +231,10 @@ async def _take_turn(
                 message = listener.result()
                 waiting.append(message)
                 if message is None or message.get("type") == "interrupt":
-                    cut_off.set()
+                    cut_off = True
+                elif message.get("voicePrompt", "").strip() and not started:
+                    log.info("Staying quiet: they are still talking")
+                    cut_off = True
                 listener = asyncio.create_task(inbox.get())
     finally:
         listener.cancel()

@@ -222,7 +222,10 @@ def create_app(
             lambda request: switchboard.start(caller, request),
             spoken_address(settings.public_host),
         )
-        await run_call(ws, AgentParty(agent), settings.timing, GREETING)
+        try:
+            await run_call(ws, AgentParty(agent), settings.timing, GREETING)
+        finally:
+            log.info("Claude on the first call: %s", agent.usage)
 
     @app.websocket("/ws/gym")
     async def gym_ws(ws: WebSocket) -> None:
@@ -244,6 +247,7 @@ def create_app(
         try:
             await run_call(ws, AgentParty(job.agent), settings.timing)
         finally:
+            log.info("Claude on the gym call: %s", job.agent.usage)
             await asyncio.to_thread(switchboard.gym_call_over, job)
 
     return app
